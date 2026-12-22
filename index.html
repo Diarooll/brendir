@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Protótipo de escultura 3D</title>
+  </head>
+  <body>
+    <canvas id="stage" aria-label="Modelo 3D"></canvas>
+
+    <nav class="panel brushes" aria-label="Pincéis">
+      <button data-brush="pull">
+        <svg viewBox="0 0 32 32"><path d="M3 25h5c5 0 4-11 8-11s3 11 8 11h5" /><path d="M16 10V3m-3 3 3-3 3 3" /></svg>
+        Puxar
+      </button>
+      <button data-brush="push">
+        <svg viewBox="0 0 32 32"><path d="M3 15h5c5 0 4 12 8 12s3-12 8-12h5" /><path d="M16 4v12m-3-3 3 3 3-3" /></svg>
+        Empurrar
+      </button>
+      <button data-brush="smooth">
+        <svg viewBox="0 0 32 32"><path d="M3 12c3-5 5-5 7 0s4 5 6 0 4-5 6 0 5 4 7 0" /><path d="M3 24h26" /></svg>
+        Alisar
+      </button>
+    </nav>
+
+    <div class="panel history">
+      <button id="undo" title="Ctrl+Z">Desfazer</button>
+      <button id="redo" title="Ctrl+Y">Refazer</button>
+    </div>
+
+    <div class="panel view">
+      <button id="zoom-in" aria-label="Aproximar">+</button>
+      <button id="zoom-out" aria-label="Afastar">−</button>
+      <button id="center">Centralizar</button>
+    </div>
+
+    <div class="bottom">
+      <p>Passe a caneta na bola pra esculpir. Arraste fora dela pra girar.</p>
+      <div class="panel settings">
+        <label>Tamanho <input id="size" type="range" min="12" max="180" /></label>
+        <label>Força <input id="strength" type="range" min="5" max="100" /></label>
+        <button id="symmetry" role="switch"><i></i>Simetria</button>
+      </div>
+    </div>
+
+    <div id="pen" role="status">
+      <span id="pen-text">Nenhuma caneta detectada ainda</span>
+      <div class="track"><div id="pen-bar"></div></div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
