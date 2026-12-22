@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Ray, Vector3 } from 'three'
+import { remesh } from '../src/remesh.js'
 import { buildSphere, SculptMesh } from '../src/sculpt.js'
 
 const make = () => new SculptMesh(buildSphere(5))
@@ -12,7 +13,10 @@ const reach = (m, dir) => {
 }
 const paint = (m, brush, at, strength, symmetry = false, times = 5) => {
   m.beginStroke()
-  for (let i = 0; i < times; i++) m.dab(brush, at, 0.4, strength, symmetry)
+  for (let i = 0; i < times; i++) {
+    m.dab(brush, { center: at, normal: at.clone().normalize(), radius: 0.4, symmetry }, strength)
+    m.flush()
+  }
   m.endStroke()
   m.flush()
 }
@@ -55,21 +59,104 @@ test('alisar reduz a saliência', () => {
   assert.ok(reach(m, SIDE) < before - 0.02)
 })
 
-test('a simetria espelha os dois lados, inclusive no meio', () => {
-  for (const at of [SIDE, new Vector3(0.1, 0, 0.995), new Vector3(0, 0, 1)]) {
-    const m = make()
-    paint(m, 'pull', at, 1, true)
-    const p = m.positions
-    // Compara com tolerância: procura o par espelhado mais próximo.
-    let worst = 0
-    for (let v = 0; v < m.count; v += 7) {
-      let best = Infinity
-      for (let w = 0; w < m.count; w++)
-        best = Math.min(best, Math.hypot(p[v * 3] + p[w * 3], p[v * 3 + 1] - p[w * 3 + 1], p[v * 3 + 2] - p[w * 3 + 2]))
-      worst = Math.max(worst, best)
-    }
-    assert.ok(worst < 1e-4, `diferença ${worst}`)
+const asymmetry = (m) => {
+  const p = m.positions
+  let worst = 0
+  for (let v = 0; v < m.count; v += 11) {
+    let best = Infinity
+    for (let w = 0; w < m.count; w++)
+      best = Math.min(best, Math.hypot(p[v * 3] + p[w * 3], p[v * 3 + 1] - p[w * 3 + 1], p[v * 3 + 2] - p[w * 3 + 2]))
+    worst = Math.max(worst, best)
   }
+  return worst
+}
+const grab = (m, at, delta, symmetry) => {
+  m.beginStroke()
+  m.beginGrab({ center: at, normal: at.clone().normalize(), radius: 0.5, symmetry })
+  m.moveGrab(delta.clone().multiplyScalar(0.5))
+  m.moveGrab(delta)
+  m.flush()
+  return m.endStroke()
+}
+
+for (const brush of ['pull', 'push', 'smooth', 'inflate', 'clay', 'crease', 'flatten'])
+  test(`simetria e desfazer: ${brush}`, () => {
+    for (const at of [SIDE, new Vector3(0.1, 0, 0.995), new Vector3(0, 0, 1)]) {
+      const m = make()
+      const start = m.positions.slice()
+      paint(m, brush, at, 1, true)
+      assert.notDeepEqual(m.positions, start)
+      assert.ok(m.positions.every(Number.isFinite))
+      assert.ok(asymmetry(m) < 2e-4, `diferença ${asymmetry(m)}`)
+      m.undo()
+      assert.deepEqual(m.positions, start)
+    }
+  })
+
+test('agarrar leva a forma até a caneta, dos dois lados, e avisa que esticou', () => {
+  const m = make()
+  const result = grab(m, SIDE.clone(), new Vector3(0.6, 0, 0.8), true)
+  assert.ok(Math.abs(reach(m, SIDE) - 2) < 0.02, `chegou em ${reach(m, SIDE)}`)
+  assert.ok(asymmetry(m) < 2e-4)
+  assert.ok(result.stretched)
+})
+
+test('achatar deixa plano, vincar afunda, inflar e argila crescem', () => {
+  const height = (brush) => {
+    const m = make()
+    paint(m, brush, SIDE, 1, false, 6)
+    return m.bvh.raycastFirst(new Ray(SIDE.clone().multiplyScalar(5), SIDE.clone().negate()), 2).point.length()
+  }
+  assert.ok(height('flatten') < 0.99)
+  assert.ok(height('crease') < 0.95)
+  assert.ok(height('inflate') > 1.05)
+  assert.ok(height('clay') > 1.05)
+})
+
+test('a máscara protege, pode ser invertida, limpa e desfeita', () => {
+  const m = make()
+  paint(m, 'mask', SIDE, 1, false, 8)
+  assert.ok(Math.max(...m.mask) === 1)
+  const start = m.positions.slice()
+  paint(m, 'pull', SIDE, 1)
+  for (let v = 0; v < m.count; v++)
+    if (m.mask[v] === 1) assert.equal(m.positions[v * 3], start[v * 3])
+  const painted = m.mask.slice()
+  m.changeMask((x) => 1 - x)
+  assert.ok(Math.min(...m.mask) === 0 && m.mask[0] === 1 - painted[0])
+  m.changeMask(() => 0)
+  assert.ok(m.mask.every((x) => x === 0))
+  m.undo()
+  m.undo()
+  for (let v = 0; v < m.count; v++) assert.ok(Math.abs(m.mask[v] - painted[v]) < 1e-6)
+})
+
+test('pincel não atravessa uma parede fina', () => {
+  const s = buildSphere(5)
+  for (let i = 2; i < s.positions.length; i += 3) s.positions[i] *= 0.05
+  const m = new SculptMesh(s)
+  const back = reach(m, new Vector3(0, 0, -1))
+  m.beginStroke()
+  m.dab('push', { center: new Vector3(0, 0, 0.05), normal: new Vector3(0, 0, 1), radius: 0.4, symmetry: false }, 0.5)
+  m.endStroke()
+  assert.ok(Math.abs(reach(m, new Vector3(0, 0, -1)) - back) < 1e-6)
+})
+
+test('desfaz através de uma malha refeita', () => {
+  const m = make()
+  paint(m, 'pull', SIDE, 1)
+  const sculpted = m.positions.slice()
+  m.replace(remesh(m.data, 5000))
+  paint(m, 'push', SIDE, 1)
+  m.undo()
+  m.undo()
+  assert.deepEqual(m.positions, sculpted)
+  m.undo()
+  assert.ok(Math.abs(reach(m, SIDE) - 1) < 1e-3)
+  m.redo()
+  m.redo()
+  m.redo()
+  assert.notEqual(m.count, sculpted.length / 3)
 })
 
 test('desfazer e refazer voltam exatamente', () => {

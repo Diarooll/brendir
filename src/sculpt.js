@@ -3,6 +3,12 @@ import { BufferAttribute, BufferGeometry, Sphere, Vector3 } from 'three'
 import { INTERSECTED, MeshBVH, NOT_INTERSECTED } from 'three-mesh-bvh'
 
 const MAX_UNDO = 60
+const MASK_SHADE = 0.62 // quanto a área protegida escurece
+
+export const BRUSHES = ['pull', 'push', 'smooth', 'grab', 'inflate', 'clay', 'crease', 'flatten', 'mask', 'unmask']
+const OPPOSITE = { pull: 'push', push: 'pull', mask: 'unmask', unmask: 'mask' }
+/** Pincel usado com a borracha da caneta ou com Alt. */
+export const oppositeOf = (brush) => OPPOSITE[brush] ?? brush
 
 /** Esfera fechada, feita de triângulos quase iguais (sem polos). */
 export function buildSphere(subdivisions) {
@@ -55,36 +61,69 @@ export function buildSphere(subdivisions) {
 }
 
 export class SculptMesh {
-  constructor({ positions, index }) {
+  constructor(mesh) {
+    this.geometry = new BufferGeometry()
+    this.undoStack = []
+    this.redoStack = []
+    this.stroke = null
+    this.#setMesh(mesh)
+  }
+
+  /** Abre outro modelo e esquece o histórico. */
+  load(mesh) {
+    this.undoStack.length = 0
+    this.redoStack.length = 0
+    this.stroke = null
+    this.#setMesh(mesh)
+  }
+
+  /** Troca a malha (ex.: depois de refazer), podendo desfazer. */
+  replace(mesh) {
+    this.#remember({ kind: 'mesh', mesh: this.data })
+    this.#setMesh(mesh)
+  }
+
+  get data() {
+    return { positions: this.positions, index: this.index, mask: this.mask }
+  }
+
+  #setMesh({ positions, index, mask }) {
     this.positions = positions
     this.index = index
-    this.count = positions.length / 3
+    const count = (this.count = positions.length / 3)
+    this.mask = mask ?? new Float32Array(count)
     this.normals = new Float32Array(positions.length)
+    this.colors = new Uint8Array(positions.length)
 
-    this.geometry = new BufferGeometry()
+    this.geometry.dispose()
     this.geometry.setAttribute('position', new BufferAttribute(positions, 3))
     this.geometry.setAttribute('normal', new BufferAttribute(this.normals, 3))
+    this.geometry.setAttribute('color', new BufferAttribute(this.colors, 3, true))
     this.geometry.setIndex(new BufferAttribute(index, 1))
     // A BVH reordena os triângulos, então precisa vir antes da tabela de vizinhos.
     this.bvh = new MeshBVH(this.geometry)
     this.geometry.boundsTree = this.bvh
-
     this.#buildVertexFaces()
 
-    this.mark = new Uint32Array(this.count)
+    this.mark = new Uint32Array(count)
     this.markId = 0
-    this.weightA = new Float32Array(this.count)
-    this.weightB = new Float32Array(this.count)
-    this.strokeMark = new Uint32Array(this.count)
+    this.weightA = new Float32Array(count)
+    this.weightB = new Float32Array(count)
+    this.strokeMark = new Uint32Array(count)
     this.strokeId = 0
-    this.stroke = null
-    this.undoStack = []
-    this.redoStack = []
-
-    this.dirty = new Uint8Array(this.count)
+    this.dirty = new Uint8Array(count)
     this.dirtyList = []
-    for (let v = 0; v < this.count; v++) this.#touch(v)
+    for (let v = 0; v < count; v++) this.#touch(v)
+
+    let total = 0
+    for (let i = 0; i < index.length; i += 3) total += this.#edge(index[i], index[i + 1])
+    this.averageEdge = total / (index.length / 3)
     this.flush()
+  }
+
+  #edge(a, b) {
+    const p = this.positions
+    return Math.hypot(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2])
   }
 
   #buildVertexFaces() {
@@ -140,16 +179,21 @@ export class SculptMesh {
       n[v * 3] = nx / l
       n[v * 3 + 1] = ny / l
       n[v * 3 + 2] = nz / l
+      this.colors.fill(255 * (1 - this.mask[v] * MASK_SHADE), v * 3, v * 3 + 3)
     }
+    this.geometry.attributes.color.needsUpdate = true
     this.geometry.attributes.position.needsUpdate = true
     this.geometry.attributes.normal.needsUpdate = true
     return true
   }
 
-  /** Vértices dentro do pincel, com peso suave do centro até a borda. */
-  #gather(center, radius, weights, nodes) {
+  /**
+   * Vértices dentro do pincel, com peso suave do centro até a borda.
+   * facing: ignora o lado de trás, pra não deformar os dois lados de uma orelha fina.
+   */
+  #gather(center, radius, weights, nodes, facing) {
     const sphere = new Sphere(center, radius)
-    const { index, positions: p, mark } = this
+    const { index, positions: p, normals: n, mark } = this
     const id = ++this.markId
     const found = []
     const r2 = radius * radius
@@ -164,12 +208,17 @@ export class SculptMesh {
           const v = index[i]
           if (mark[v] === id) continue
           mark[v] = id
-          const dx = p[v * 3] - center.x
-          const dy = p[v * 3 + 1] - center.y
-          const dz = p[v * 3 + 2] - center.z
+          const o = v * 3
+          const dx = p[o] - center.x, dy = p[o + 1] - center.y, dz = p[o + 2] - center.z
           const d2 = (dx * dx + dy * dy + dz * dz) / r2
-          if (d2 < 1) {
-            weights[v] = (1 - d2) * (1 - d2)
+          if (d2 >= 1) continue
+          let w = (1 - d2) * (1 - d2)
+          if (facing) {
+            const dot = n[o] * facing.x + n[o + 1] * facing.y + n[o + 2] * facing.z
+            w *= Math.min(1, Math.max(0, dot * 2 + 1))
+          }
+          if (w > 0) {
+            weights[v] = w
             found.push(v)
           }
         }
@@ -179,101 +228,243 @@ export class SculptMesh {
     return found
   }
 
-  #areaNormal(vertices, weights) {
-    const out = new Vector3()
-    const n = this.normals
-    for (const v of vertices) {
-      const w = weights[v]
-      out.x += n[v * 3] * w
-      out.y += n[v * 3 + 1] * w
-      out.z += n[v * 3 + 2] * w
+  /** Reúne os dois lados do pincel (o segundo só existe com simetria). */
+  #area({ center, normal, radius, symmetry }, wholeShape) {
+    const nodes = new Set()
+    const flip = (v) => new Vector3(-v.x, v.y, v.z)
+    const make = (c, n, weights) => {
+      const vertices = this.#gather(c, radius, weights, nodes, wholeShape ? null : n)
+      const plane = { center: c, normal: new Vector3(), middle: new Vector3() }
+      let total = 0
+      for (const v of vertices) {
+        const w = weights[v], o = v * 3
+        plane.normal.x += this.normals[o] * w
+        plane.normal.y += this.normals[o + 1] * w
+        plane.normal.z += this.normals[o + 2] * w
+        plane.middle.x += this.positions[o] * w
+        plane.middle.y += this.positions[o + 1] * w
+        plane.middle.z += this.positions[o + 2] * w
+        total += w
+      }
+      plane.normal.normalize()
+      if (total) plane.middle.divideScalar(total)
+      return { vertices, plane }
     }
-    return out.normalize()
+    const a = make(center, normal, this.weightA)
+    const b = symmetry ? make(flip(center), flip(normal), this.weightB) : { vertices: [], plane: a.plane }
+    const all = a.vertices.slice()
+    for (const v of b.vertices) if (this.weightA[v] === 0) all.push(v)
+    return { all, nodes, a: a.plane, b: b.plane }
+  }
+
+  #release(vertices) {
+    for (const v of vertices) {
+      this.weightA[v] = 0
+      this.weightB[v] = 0
+    }
   }
 
   beginStroke() {
-    this.stroke = { vertices: [], before: [] }
+    this.stroke = { kind: null, vertices: [], before: [], grab: null }
     this.strokeId++
+  }
+
+  /** Guarda como o vértice estava antes do traço, uma vez só. */
+  #record(kind, v) {
+    const { stroke } = this
+    stroke.kind = kind
+    if (this.strokeMark[v] === this.strokeId) return
+    this.strokeMark[v] = this.strokeId
+    stroke.vertices.push(v)
+    if (kind === 'mask') stroke.before.push(this.mask[v])
+    else {
+      const o = v * 3
+      stroke.before.push(this.positions[o], this.positions[o + 1], this.positions[o + 2])
+    }
   }
 
   /**
    * Um toque do pincel.
-   * brush: 'pull' | 'push' | 'smooth'; strength: 0 a 1; symmetry: espelha no eixo X.
+   * at: { center, normal, radius, symmetry }; strength: 0 a 1 (pode passar um pouco).
    */
-  dab(brush, center, radius, strength, symmetry) {
+  dab(brush, at, strength) {
     if (!this.stroke || strength <= 0) return
-    const { positions: p, weightA, weightB } = this
-    const nodes = new Set()
-    const sideA = this.#gather(center, radius, weightA, nodes)
-    let sideB = []
-    if (symmetry) {
-      const mirrored = new Vector3(-center.x, center.y, center.z)
-      sideB = this.#gather(mirrored, radius, weightB, nodes)
-    }
-    const all = sideA.slice()
-    for (const v of sideB) if (weightA[v] === 0) all.push(v)
+    const area = this.#area(at, brush === 'smooth')
+    const { all, nodes } = area
     if (!all.length) return
+    if (brush === 'mask' || brush === 'unmask') this.#paintMask(all, brush === 'mask' ? strength : -strength)
+    else {
+      for (const v of all) this.#record('move', v)
+      if (brush === 'smooth') this.#smooth(all, at.radius, Math.min(1, strength))
+      else this.#displace(brush, area, at.radius, strength)
+      this.bvh.refit(nodes)
+    }
+    for (const v of all) this.#touch(v)
+    this.#release(all)
+  }
 
+  #paintMask(all, amount) {
+    const { mask, weightA, weightB } = this
+    for (const v of all) {
+      this.#record('mask', v)
+      const w = Math.min(1, 2 * Math.max(weightA[v], weightB[v]))
+      mask[v] = Math.min(1, Math.max(0, mask[v] + amount * w * 0.5))
+    }
+  }
+
+  #smooth(all, radius, strength) {
+    const { positions: p, index, faceStart, vertexFaces, weightA, weightB, mask } = this
+    // Malha mais fina precisa de mais passadas pra alisar a mesma coisa.
+    const passes = Math.min(4, Math.max(1, Math.round(radius / this.averageEdge / 12)))
     const next = new Float32Array(all.length * 3)
-    if (brush === 'smooth') {
-      const { index, faceStart, vertexFaces } = this
-      const k = Math.min(1, strength)
-      all.forEach((v, i) => {
+    for (let pass = 0; pass < passes; pass++) {
+      for (let i = 0; i < all.length; i++) {
+        const v = all[i], o = v * 3
         let x = 0, y = 0, z = 0
         const from = faceStart[v], to = faceStart[v + 1]
         // Malha fechada: cada vizinho aparece em duas faces, então a média sai certa.
-        for (let f = from; f < to; f++) {
+        for (let f = from; f < to; f++)
           for (let c = 0; c < 3; c++) {
-            const w = index[vertexFaces[f] * 3 + c]
-            if (w === v) continue
-            x += p[w * 3]
-            y += p[w * 3 + 1]
-            z += p[w * 3 + 2]
+            const w = index[vertexFaces[f] * 3 + c] * 3
+            if (w === o) continue
+            x += p[w]
+            y += p[w + 1]
+            z += p[w + 2]
           }
-        }
         const total = (to - from) * 2
-        const w = Math.max(weightA[v], weightB[v]) * k
-        next[i * 3] = p[v * 3] + (x / total - p[v * 3]) * w
-        next[i * 3 + 1] = p[v * 3 + 1] + (y / total - p[v * 3 + 1]) * w
-        next[i * 3 + 2] = p[v * 3 + 2] + (z / total - p[v * 3 + 2]) * w
-      })
-    } else {
-      const amount = (brush === 'push' ? -1 : 1) * radius * 0.12 * strength
-      const na = this.#areaNormal(sideA, weightA)
-      const nb = this.#areaNormal(sideB, weightB)
-      all.forEach((v, i) => {
-        const a = weightA[v], b = weightB[v]
-        // No meio os dois lados se encontram: mistura em vez de somar, pra não criar crista.
-        const s = (amount * Math.max(a, b)) / (a + b)
-        next[i * 3] = p[v * 3] + (na.x * a + nb.x * b) * s
-        next[i * 3 + 1] = p[v * 3 + 1] + (na.y * a + nb.y * b) * s
-        next[i * 3 + 2] = p[v * 3 + 2] + (na.z * a + nb.z * b) * s
-      })
-    }
-
-    const { stroke, strokeMark, strokeId } = this
-    all.forEach((v, i) => {
-      const o = v * 3
-      if (strokeMark[v] !== strokeId) {
-        strokeMark[v] = strokeId
-        stroke.vertices.push(v)
-        stroke.before.push(p[o], p[o + 1], p[o + 2])
+        const w = Math.max(weightA[v], weightB[v]) * strength * (1 - mask[v])
+        next[i * 3] = p[o] + (x / total - p[o]) * w
+        next[i * 3 + 1] = p[o + 1] + (y / total - p[o + 1]) * w
+        next[i * 3 + 2] = p[o + 2] + (z / total - p[o + 2]) * w
       }
-      p[o] = next[i * 3]
-      p[o + 1] = next[i * 3 + 1]
-      p[o + 2] = next[i * 3 + 2]
-      weightA[v] = 0
-      weightB[v] = 0
-      this.#touch(v)
-    })
-    this.bvh.refit(nodes)
+      for (let i = 0; i < all.length; i++) {
+        const o = all[i] * 3
+        p[o] = next[i * 3]
+        p[o + 1] = next[i * 3 + 1]
+        p[o + 2] = next[i * 3 + 2]
+      }
+    }
   }
 
+  #displace(brush, { all, a, b }, radius, strength) {
+    const { positions: p, normals: n, weightA, weightB, mask } = this
+    const step = radius * 0.12 * strength
+    const soft = Math.min(1, strength * 0.5)
+    const out = [0, 0, 0]
+    const height = (o, plane) =>
+      (p[o] - plane.middle.x) * plane.normal.x +
+      (p[o + 1] - plane.middle.y) * plane.normal.y +
+      (p[o + 2] - plane.middle.z) * plane.normal.z
+    // Soma em "out" o movimento que um lado do pincel pede, multiplicado por k.
+    const along = (plane, amount) => {
+      out[0] += plane.normal.x * amount
+      out[1] += plane.normal.y * amount
+      out[2] += plane.normal.z * amount
+    }
+    const add = {
+      pull: (o, w, plane) => along(plane, step * w),
+      push: (o, w, plane) => along(plane, -step * w),
+      inflate: (o, w) => {
+        for (let k = 0; k < 3; k++) out[k] += n[o + k] * step * 0.8 * w
+      },
+      // Preenche até um plano um pouco acima: cria camadas, como argila de verdade.
+      clay: (o, w, plane) => {
+        const missing = radius * 0.14 * Math.min(1.5, strength) - height(o, plane)
+        if (missing > 0) along(plane, Math.min(missing, step * 1.6) * w)
+      },
+      flatten: (o, w, plane) => along(plane, -height(o, plane) * soft * w),
+      // Afunda uma linha fina e junta as bordas.
+      crease: (o, w, plane) => {
+        along(plane, -step * 1.1 * w * w * w)
+        const dx = plane.center.x - p[o], dy = plane.center.y - p[o + 1], dz = plane.center.z - p[o + 2]
+        const d = dx * plane.normal.x + dy * plane.normal.y + dz * plane.normal.z
+        const k = 0.12 * soft * w * w
+        out[0] += (dx - plane.normal.x * d) * k
+        out[1] += (dy - plane.normal.y * d) * k
+        out[2] += (dz - plane.normal.z * d) * k
+      },
+    }[brush]
+    for (const v of all) {
+      const wa = weightA[v], wb = weightB[v], o = v * 3
+      out[0] = out[1] = out[2] = 0
+      // No meio os dois lados se encontram: mistura em vez de somar, pra não criar crista.
+      if (wa) add(o, (wa * wa) / (wa + wb), a)
+      if (wb) add(o, (wb * wb) / (wa + wb), b)
+      const free = 1 - mask[v]
+      p[o] += out[0] * free
+      p[o + 1] += out[1] * free
+      p[o + 2] += out[2] * free
+    }
+  }
+
+  /** Agarrar: escolhe a região no começo do traço... */
+  beginGrab(at) {
+    const { all, nodes } = this.#area(at, true)
+    for (const v of all) this.#record('move', v)
+    const share = new Float32Array(all.length * 2)
+    all.forEach((v, i) => {
+      const wa = this.weightA[v], wb = this.weightB[v]
+      const k = (Math.max(wa, wb) / (wa + wb)) * (1 - this.mask[v])
+      share[i * 2] = wa * k
+      share[i * 2 + 1] = wb * k
+    })
+    this.#release(all)
+    this.stroke.grab = { all, nodes, share }
+  }
+
+  /** ...e leva a região junto com a caneta. delta é contado desde o começo. */
+  moveGrab(delta) {
+    const { grab, before } = this.stroke
+    const p = this.positions
+    for (let i = 0; i < grab.all.length; i++) {
+      const o = grab.all[i] * 3, wa = grab.share[i * 2], wb = grab.share[i * 2 + 1]
+      p[o] = before[i * 3] + delta.x * (wa - wb)
+      p[o + 1] = before[i * 3 + 1] + delta.y * (wa + wb)
+      p[o + 2] = before[i * 3 + 2] + delta.z * (wa + wb)
+      this.#touch(grab.all[i])
+    }
+    this.bvh.refit(grab.nodes)
+  }
+
+  /** Termina o traço. Devolve se algo mudou e se a malha esticou demais ali. */
   endStroke() {
     const s = this.stroke
     this.stroke = null
-    if (!s || !s.vertices.length) return
-    this.undoStack.push({ vertices: Uint32Array.from(s.vertices), values: Float32Array.from(s.before) })
+    if (!s || !s.vertices.length) return { changed: false, stretched: false }
+    this.#remember({ kind: s.kind, vertices: Uint32Array.from(s.vertices), values: Float32Array.from(s.before) })
+    return { changed: true, stretched: s.kind === 'move' && this.#stretched(s.vertices) }
+  }
+
+  /** Esticou se uma boa parte dos triângulos do traço ficou comprida demais. */
+  #stretched(vertices) {
+    const { index, faceStart, vertexFaces } = this
+    const limit = this.averageEdge * 2.6
+    let long = 0, total = 0
+    for (const v of vertices)
+      for (let f = faceStart[v]; f < faceStart[v + 1]; f++) {
+        const i = vertexFaces[f] * 3
+        for (let k = 0; k < 3; k++) if (this.#edge(index[i + k], index[i + ((k + 1) % 3)]) > limit) long++
+        total += 3
+      }
+    return long > total * 0.06
+  }
+
+  /** Muda a máscara inteira: fn recebe o valor antigo e devolve o novo. */
+  changeMask(fn) {
+    if (this.stroke) return
+    this.beginStroke()
+    for (let v = 0; v < this.count; v++) {
+      const value = fn(this.mask[v])
+      if (value === this.mask[v]) continue
+      this.#record('mask', v)
+      this.mask[v] = value
+      this.#touch(v)
+    }
+    return this.endStroke()
+  }
+
+  #remember(entry) {
+    this.undoStack.push(entry)
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
     this.redoStack.length = 0
   }
@@ -288,19 +479,26 @@ export class SculptMesh {
 
   #swap(from, to) {
     if (this.stroke || !from.length) return false
-    const { vertices, values } = from.pop()
-    const p = this.positions
+    const entry = from.pop()
+    if (entry.kind === 'mesh') {
+      to.push({ kind: 'mesh', mesh: this.data })
+      this.#setMesh(entry.mesh)
+      return true
+    }
+    const { kind, vertices, values } = entry
+    const target = kind === 'mask' ? this.mask : this.positions
+    const size = kind === 'mask' ? 1 : 3
     const other = new Float32Array(values.length)
     for (let i = 0; i < vertices.length; i++) {
-      const o = vertices[i] * 3
-      for (let k = 0; k < 3; k++) {
-        other[i * 3 + k] = p[o + k]
-        p[o + k] = values[i * 3 + k]
+      const o = vertices[i] * size
+      for (let k = 0; k < size; k++) {
+        other[i * size + k] = target[o + k]
+        target[o + k] = values[i * size + k]
       }
       this.#touch(vertices[i])
     }
-    to.push({ vertices, values: other })
-    this.bvh.refit()
+    to.push({ kind, vertices, values: other })
+    if (kind !== 'mask') this.bvh.refit()
     return true
   }
 }

@@ -8,7 +8,38 @@
   <body>
     <canvas id="stage" aria-label="Modelo 3D"></canvas>
 
-    <nav class="panel brushes" aria-label="Pincéis">
+    <div class="top left">
+      <div class="panel">
+        <button id="new">Novo</button>
+        <button id="open" title="Ctrl+O">Abrir</button>
+        <button id="save" title="Ctrl+S">Salvar</button>
+      </div>
+      <div class="panel">
+        <button id="undo" title="Ctrl+Z">Desfazer</button>
+        <button id="redo" title="Ctrl+Y">Refazer</button>
+      </div>
+    </div>
+
+    <div class="top right">
+      <div class="panel">
+        <button data-camera="rotate" title="Segure e arraste">Girar</button>
+        <button data-camera="pan" title="Segure e arraste">Mover</button>
+        <button id="zoom-in" aria-label="Aproximar">+</button>
+        <button id="zoom-out" aria-label="Afastar">−</button>
+        <button id="center">Centralizar</button>
+      </div>
+      <div id="pen" role="status">
+        <span id="pen-text">Nenhuma caneta detectada ainda</span>
+        <div class="track"><div id="pen-bar"></div></div>
+      </div>
+    </div>
+
+    <div class="side">
+      <div class="panel mode" role="group" aria-label="Modo">
+        <button data-set-mode="simple">Simples</button>
+        <button data-set-mode="full">Completo</button>
+      </div>
+      <nav class="panel brushes" aria-label="Pincéis">
       <button data-brush="pull">
         <svg viewBox="0 0 32 32"><path d="M3 25h5c5 0 4-11 8-11s3 11 8 11h5" /><path d="M16 10V3m-3 3 3-3 3 3" /></svg>
         Puxar
@@ -21,32 +52,58 @@
         <svg viewBox="0 0 32 32"><path d="M3 12c3-5 5-5 7 0s4 5 6 0 4-5 6 0 5 4 7 0" /><path d="M3 24h26" /></svg>
         Alisar
       </button>
-    </nav>
-
-    <div class="panel history">
-      <button id="undo" title="Ctrl+Z">Desfazer</button>
-      <button id="redo" title="Ctrl+Y">Refazer</button>
-    </div>
-
-    <div class="panel view">
-      <button id="zoom-in" aria-label="Aproximar">+</button>
-      <button id="zoom-out" aria-label="Afastar">−</button>
-      <button id="center">Centralizar</button>
+      <button data-brush="grab">
+        <svg viewBox="0 0 32 32"><path d="M3 26h4c6 0 5-6 10-12l6-7" /><path d="M29 26h-4c-4 0-3-6-1-12" /><circle cx="25" cy="7" r="3.5" /></svg>
+        Agarrar
+      </button>
+      <button data-brush="inflate">
+        <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="6" /><path d="M16 6V2m0 28v-4M6 16H2m28 0h-4M9 9 6 6m20 20-3-3M9 23l-3 3M26 6l-3 3" /></svg>
+        Inflar
+      </button>
+      <button data-brush="clay" class="full">
+        <svg viewBox="0 0 32 32"><path d="M3 26h26M6 20h20M10 14h12M13 8h6" /></svg>
+        Argila
+      </button>
+      <button data-brush="crease" class="full">
+        <svg viewBox="0 0 32 32"><path d="M3 11h7c4 0 5 4 6 14 1-10 2-14 6-14h7" /></svg>
+        Vincar
+      </button>
+      <button data-brush="flatten" class="full">
+        <svg viewBox="0 0 32 32"><path d="M3 25h4c3 0 2-9 5-9h8c3 0 2 9 5 9h4" /><path d="M8 10h16" /></svg>
+        Achatar
+      </button>
+      <button data-brush="mask" class="full">
+        <svg viewBox="0 0 32 32"><path d="M16 3c4 3 7 4 11 4 0 11-3 18-11 22C8 25 5 18 5 7c4 0 7-1 11-4z" /></svg>
+        Máscara
+      </button>
+      </nav>
     </div>
 
     <div class="bottom">
-      <p>Passe a caneta na bola pra esculpir. Arraste fora dela pra girar.</p>
+      <p id="hint"></p>
+      <div class="panel" id="mask-tools" hidden>
+        <button id="mask-paint">Pintar</button>
+        <button id="mask-erase">Apagar</button>
+        <button id="mask-invert">Inverter</button>
+        <button id="mask-clear">Limpar tudo</button>
+      </div>
       <div class="panel settings">
         <label>Tamanho <input id="size" type="range" min="12" max="180" /></label>
         <label>Força <input id="strength" type="range" min="5" max="100" /></label>
         <button id="symmetry" role="switch"><i></i>Simetria</button>
+        <div class="remesh">
+          <button id="remesh" title="Redistribui os triângulos onde o modelo esticou">Refazer malha</button>
+          <select id="detail" class="full" aria-label="Detalhe da malha">
+            <option value="low">Leve</option>
+            <option value="medium" selected>Médio</option>
+            <option value="high">Alto</option>
+          </select>
+        </div>
       </div>
     </div>
 
-    <div id="pen" role="status">
-      <span id="pen-text">Nenhuma caneta detectada ainda</span>
-      <div class="track"><div id="pen-bar"></div></div>
-    </div>
+    <div id="toast" role="status"></div>
+    <div id="busy" role="status"></div>
 
     <script type="module" src="/src/main.js"></script>
   </body>
