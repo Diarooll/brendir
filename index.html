@@ -10,10 +10,10 @@
 
     <div class="top left">
       <div class="panel">
+        <button id="open" class="icon" title="Meus projetos (Ctrl+O)" aria-label="Meus projetos"><svg viewBox="0 0 32 32"><path d="M4 15 16 5l12 10M8 12v15h16V12M13 27v-8h6v8" /></svg></button>
         <div class="menu-holder">
           <button id="file-open" aria-expanded="false" aria-controls="file-menu">Arquivo</button>
           <div id="file-menu" class="menu list-menu" hidden>
-            <button id="open">Meus projetos <kbd>Ctrl O</kbd></button>
             <button id="new">Novo</button>
             <button id="save">Salvar <kbd>Ctrl S</kbd></button>
             <button id="export">Exportar pra impressora</button>
@@ -24,6 +24,7 @@
         <button id="color-open" class="icon" title="Cor da massinha" aria-label="Cor da massinha" aria-controls="color-menu"><i id="clay-dot" class="dot"></i></button>
       </div>
       <span id="project-name"></span>
+      <button id="update-chip" hidden></button>
     </div>
 
     <div id="color-menu" class="menu" hidden>

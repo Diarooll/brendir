@@ -781,10 +781,11 @@ $('home-bring').onclick = async () => {
 function showUpdate(version) {
   $('update').hidden = false
   $('update-text').textContent = `A versão ${version} está pronta. Seus projetos continuam aqui.`
-  $('file-open').toggleAttribute('data-news', true)
+  $('update-chip').hidden = false
+  $('update-chip').textContent = `Atualizar pra ${version}`
 }
 desktop?.onUpdate(showUpdate)
-$('update-go').onclick = async () => {
+$('update-go').onclick = $('update-chip').onclick = async () => {
   if (!idle() || !(await mayDiscard())) return
   setBusy('Atualizando. O app fecha e abre sozinho…')
   desktop.installUpdate()

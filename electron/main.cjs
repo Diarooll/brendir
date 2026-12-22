@@ -89,7 +89,9 @@ function watchUpdates() {
     update = version
     win?.webContents.send('update-ready', version)
   })
-  autoUpdater.checkForUpdates().catch(() => {})
+  const check = () => { if (!update) autoUpdater.checkForUpdates().catch(() => {}) }
+  check()
+  setInterval(check, 60 * 60 * 1000) // quem deixa o app aberto também fica sabendo
   ipcMain.on('install-update', () => {
     if (!update) return
     unsaved = false // a tela já perguntou e salvou
