@@ -40,6 +40,14 @@ export class Model {
     return piece
   }
 
+  rename(piece, name) {
+    const clean = name.trim().slice(0, 40)
+    if (!clean || clean === piece.name) return false
+    this.#remember({ renamed: piece, name: piece.name })
+    piece.name = clean
+    return true
+  }
+
   remove(piece) {
     if (this.pieces.length < 2) return false
     const at = this.pieces.indexOf(piece)
@@ -71,7 +79,10 @@ export class Model {
   #step(from, to, action) {
     if (!from.length || this.pieces.some((p) => p.sculpt.stroke)) return false
     const entry = from.pop()
-    if (entry.piece) {
+    if (entry.renamed) {
+      to.push({ renamed: entry.renamed, name: entry.renamed.name })
+      entry.renamed.name = entry.name
+    } else if (entry.piece) {
       entry.piece.sculpt[action]()
       this.selected = entry.piece
       to.push(entry)

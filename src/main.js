@@ -4,8 +4,8 @@ import * as THREE from 'three'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { acceleratedRaycast } from 'three-mesh-bvh'
 import { FreeCamera } from './camera.js'
+import { createColorPicker, isColor } from './color.js'
 import { createCompass } from './compass.js'
-import { createFloor } from './floor.js'
 import { Model } from './model.js'
 import { BrushPreview } from './preview.js'
 import { packProject, unpackProject } from './project.js'
@@ -40,6 +40,9 @@ const newBall = () => {
   const ball = buildSphere(7)
   return [{ name: 'Bola 1', mesh: { ...ball, mask: new Float32Array(ball.positions.length / 3) } }]
 }
+const DEFAULT_CLAY = '#c9b8a8'
+let clay = localStorage.getItem('clay')
+if (!isColor(clay)) clay = DEFAULT_CLAY
 let model = new Model(newBall())
 const visuals = new Map() // peça -> objeto na cena
 
@@ -62,20 +65,10 @@ function syncScene() {
       visuals.set(piece, mesh)
       scene.add(mesh)
     }
-    mesh.material.color.set(piece === model.selected ? '#c9b8a8' : '#94897f')
+    mesh.material.color.set(clay).multiplyScalar(piece === model.selected ? 1 : 0.5)
   }
 }
 syncScene()
-
-const floor = createFloor()
-scene.add(floor)
-let floorHeight = 0
-function measureFloor() {
-  const box = new THREE.Box3()
-  floorHeight = Math.min(...model.pieces.map((p) => p.sculpt.bvh.getBoundingBox(box).min.y)) - 0.002
-}
-measureFloor()
-floor.position.y = floorHeight
 
 const ring = new THREE.LineLoop(
   new THREE.BufferGeometry().setFromPoints(
@@ -162,6 +155,10 @@ function startStroke(e, hit) {
   const { piece } = hit.object.userData
   select(piece)
   const { sculpt } = piece
+  if (!sculpt.canSculpt && state.brush !== 'mask') {
+    toast('Essa camada está escondida ou fraca demais. Mostre a camada pra esculpir nela.')
+    return
+  }
   stroke = { id: e.pointerId, piece, brush: brushFor(e), x: e.clientX, y: e.clientY, pressure: pressureOf(e) }
   sculpt.beginStroke()
   if (stroke.brush === 'grab') {
@@ -210,9 +207,9 @@ function afterChange() {
 /** Atualiza tudo o que depende da lista de peças. */
 function refresh() {
   syncScene()
-  measureFloor()
   refreshHistory()
   refreshPieces()
+  refreshLayers()
   showHint()
   attachGizmo()
 }
@@ -346,7 +343,7 @@ canvas.addEventListener('wheel', (e) => {
 const WALK = { KeyW: [0, 0, 1], KeyS: [0, 0, -1], KeyA: [-1, 0, 0], KeyD: [1, 0, 0], KeyQ: [0, -1, 0], KeyE: [0, 1, 0] }
 const held = new Set()
 addEventListener('keydown', (e) => {
-  if (!WALK[e.code] || e.ctrlKey || e.metaKey || e.altKey || $('print').open || e.target.matches('select')) return
+  if (!WALK[e.code] || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]') || e.target.matches('select')) return
   held.add(e.code)
 })
 addEventListener('keyup', (e) => held.delete(e.code))
@@ -392,16 +389,20 @@ async function run(text, job) {
 const detail = () => DETAIL[state.mode === 'simple' ? 'medium' : state.detail]
 const idle = () => !busy && !stroke && !gizmo.dragging
 
+/** Só a forma final, sem as camadas: é o que o trabalho pesado precisa. */
+const shapeOf = ({ sculpt: { positions, index, mask } }) => ({ positions, index, mask })
+
 async function remesh() {
   if (!idle()) return
   const piece = model.selected
-  const mesh = await run('Refazendo a malha…', { job: 'remesh', mesh: piece.sculpt.data, vertices: detail() })
+  const mesh = await run('Refazendo a malha…', { job: 'remesh', mesh: shapeOf(piece), vertices: detail() })
   if (!mesh) return
+  const hadLayers = piece.sculpt.layers.length > 0
   piece.sculpt.replace(mesh)
   model.changed(piece)
   setStretched(null)
   afterChange()
-  toast('Malha refeita. Pode continuar esculpindo.')
+  toast(hadLayers ? 'Malha refeita. As camadas foram juntadas; dá pra desfazer.' : 'Malha refeita. Pode continuar esculpindo.')
 }
 /** A peça nova nasce na superfície, bem no meio da tela, pra ficar sempre à vista. */
 function birthplace() {
@@ -447,7 +448,7 @@ function removePiece() {
 }
 async function fuseAll() {
   if (!idle() || model.pieces.length < 2) return
-  const mesh = await run('Fundindo as peças…', { job: 'fuse', meshes: model.meshes, vertices: detail() })
+  const mesh = await run('Fundindo as peças…', { job: 'fuse', meshes: model.pieces.map(shapeOf), vertices: detail() })
   if (!mesh) return
   model.replaceAll('Modelo 1', mesh)
   setStretched(null)
@@ -478,7 +479,7 @@ function openPrint() {
 async function print() {
   if (busy) return
   if (!printed) {
-    const result = await run('Preparando o STL…', { job: 'print', meshes: model.meshes, height: Number($('height').value) })
+    const result = await run('Preparando o STL…', { job: 'print', meshes: model.pieces.map(shapeOf), height: Number($('height').value) })
     if (!result) return $('print').close()
     printed = result.stl
     const problems = []
@@ -518,7 +519,7 @@ async function save() {
   if (!desktop || !idle()) return false
   setBusy('Salvando…')
   try {
-    const bytes = await packProject(model.pieces.map(({ name, sculpt }) => ({ name, mesh: sculpt.data })))
+    const bytes = await packProject({ color: clay, pieces: model.pieces.map(({ name, sculpt }) => ({ name, mesh: sculpt.data })) })
     const name = await desktop.save(bytes)
     if (!name) return false
     setUnsaved(false)
@@ -536,7 +537,6 @@ function show(pieces) {
   stretched = null
   if (state.brush === 'place') setBrush('pull')
   refresh()
-  floor.position.y = floorHeight
   frame()
   setUnsaved(false)
 }
@@ -545,8 +545,12 @@ async function open() {
   try {
     const file = await desktop.open()
     if (!file) return
-    const pieces = await unpackProject(file.bytes)
+    const { pieces, color } = await unpackProject(file.bytes)
     await desktop.accept()
+    if (isColor(color)) {
+      setClay(color)
+      showColor(color)
+    }
     show(pieces)
     toast(`${file.name} aberto`)
   } catch (error) {
@@ -591,15 +595,69 @@ function setStretched(piece) {
   stretched = piece
   showHint()
 }
+/** Troca o nome ali mesmo na lista. Enter confirma, Esc cancela. */
+function editName(row, name, label, rename) {
+  const input = document.createElement('input')
+  input.type = 'text'
+  input.maxLength = 40
+  input.value = name
+  input.setAttribute('aria-label', label)
+  let done = false
+  const finish = (keep) => {
+    if (done) return
+    done = true
+    if (keep && rename(input.value)) afterChange()
+    else refresh()
+  }
+  input.onkeydown = (e) => {
+    e.stopPropagation() // letras aqui são texto, não comandos
+    if (e.key === 'Enter') finish(true)
+    if (e.key === 'Escape') finish(false)
+  }
+  input.onblur = () => finish(true)
+  row.replaceChildren(input)
+  input.focus()
+  input.select()
+}
+const PENCIL = '<svg viewBox="0 0 32 32"><path d="M6 26l1.5-6L21 6.5a3 3 0 0 1 4.5 4.5L12 24.5z" /></svg>'
+const EYE = '<svg viewBox="0 0 32 32"><path d="M3 16c4-7 8-9 13-9s9 2 13 9c-4 7-8 9-13 9s-9-2-13-9z" /><circle cx="16" cy="16" r="4" /></svg>'
+const EYE_CLOSED = '<svg viewBox="0 0 32 32"><path d="M3 13c4 6 8 8 13 8s9-2 13-8M8 19l-3 4m11-2v5m8-7 3 4" /></svg>'
+function iconButton(className, icon, label, onclick) {
+  const b = document.createElement('button')
+  b.className = className
+  b.innerHTML = icon
+  b.title = label
+  b.setAttribute('aria-label', label)
+  b.onclick = () => idle() && onclick()
+  return b
+}
+/** Linha de lista: tocar escolhe; a escolhida ganha o lápis de renomear. */
+function listRow({ name, chosen, choose, label, rename }) {
+  const row = document.createElement('div')
+  const b = document.createElement('button')
+  b.className = 'name'
+  b.textContent = b.title = name
+  b.setAttribute('aria-pressed', chosen)
+  b.onclick = () => idle() && choose()
+  row.append(b)
+  if (chosen && rename) {
+    const pencil = iconButton('pencil', PENCIL, `Renomear ${name}`, () => editName(row, name, label, rename))
+    b.ondblclick = pencil.onclick
+    row.append(pencil)
+  }
+  return row
+}
 function refreshPieces() {
   $('piece-list').replaceChildren(
-    ...model.pieces.map((piece) => {
-      const b = document.createElement('button')
-      b.textContent = piece.name
-      b.setAttribute('aria-pressed', piece === model.selected)
-      b.onclick = () => idle() && select(piece)
-      return b
-    }),
+    ...model.pieces.map((piece) =>
+      listRow({
+        name: piece.name,
+        chosen: piece === model.selected,
+        choose: () => select(piece),
+        label: 'Nome da peça',
+        rename: (name) => model.rename(piece, name),
+      }),
+    ),
   )
   const alone = model.pieces.length < 2
   $('fuse').disabled = alone
@@ -609,6 +667,7 @@ function setMode(mode) {
   state.mode = mode
   localStorage.setItem('mode', mode)
   document.body.dataset.mode = mode
+  if (mode === 'simple') setTab('pieces')
   for (const b of document.querySelectorAll('[data-set-mode]')) b.setAttribute('aria-pressed', b.dataset.setMode === mode)
   setBrush(mode === 'simple' && !SIMPLE.includes(state.brush) ? 'pull' : state.brush)
 }
@@ -641,6 +700,94 @@ function changeMask(fn) {
   model.changed(model.selected)
   afterChange()
 }
+
+// ---------- camadas da peça escolhida ----------
+function layerChanged() {
+  model.changed(model.selected)
+  afterChange()
+}
+function refreshLayers() {
+  const { sculpt } = model.selected
+  const { layers, active } = sculpt
+  const rows = layers.map((layer, i) => {
+    const row = listRow({
+      name: layer.name,
+      chosen: i === active,
+      choose: () => chooseLayer(i),
+      label: 'Nome da camada',
+      rename: (text) => {
+        const name = text.trim()
+        if (!name || name === layer.name) return false
+        sculpt.changeLayer(i, { name })
+        model.changed(model.selected)
+        return true
+      },
+    })
+    row.classList.toggle('off', !layer.visible)
+    row.prepend(
+      iconButton('eye', layer.visible ? EYE : EYE_CLOSED, `${layer.visible ? 'Esconder' : 'Mostrar'} ${layer.name}`, () => {
+        sculpt.changeLayer(i, { visible: !layer.visible })
+        layerChanged()
+      }),
+    )
+    return row
+  })
+  const base = listRow({ name: 'Base', chosen: active === -1, choose: () => chooseLayer(-1) })
+  $('layer-list').replaceChildren(...rows.reverse(), base) // a mais nova em cima
+  const layer = sculpt.activeLayer
+  $('layer-tools').hidden = !layer
+  if (layer) showWeight(layer.weight)
+}
+function chooseLayer(i) {
+  model.selected.sculpt.active = i
+  refreshLayers()
+}
+function showWeight(weight) {
+  const input = $('layer-weight')
+  input.value = Math.round(weight * 100)
+  input.style.setProperty('--fill', `${input.value}%`)
+  $('layer-weight-text').textContent = `Intensidade: ${input.value}%`
+}
+let weightBefore = null // estado antes de começar a arrastar
+$('layer-weight').oninput = (e) => {
+  const { sculpt } = model.selected
+  if (!idle() || !sculpt.activeLayer) return
+  weightBefore ??= sculpt.layerState
+  const weight = Number(e.target.value) / 100
+  sculpt.applyLayers(sculpt.layers.map((l, i) => (i === sculpt.active ? { ...l, weight } : l)))
+  showWeight(weight)
+}
+$('layer-weight').onchange = () => {
+  if (!weightBefore) return
+  const { sculpt } = model.selected
+  sculpt.setLayers(sculpt.layers, sculpt.active, weightBefore)
+  weightBefore = null
+  layerChanged()
+}
+$('layer-add').onclick = () => {
+  if (!idle()) return
+  const { sculpt } = model.selected
+  const used = new Set(sculpt.layers.map((l) => l.name))
+  let n = 1
+  while (used.has(`Camada ${n}`)) n++
+  sculpt.addLayer(`Camada ${n}`)
+  layerChanged()
+}
+for (const [id, action] of [['layer-bake', 'bakeLayer'], ['layer-remove', 'removeLayer']])
+  $(id).onclick = () => {
+    const { sculpt } = model.selected
+    if (!idle() || !sculpt.activeLayer) return
+    sculpt[action](sculpt.active)
+    layerChanged()
+  }
+function setTab(tab) {
+  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', b.dataset.tab === tab)
+  $('tab-pieces').hidden = tab !== 'pieces'
+  $('tab-layers').hidden = tab !== 'layers'
+}
+for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => setTab(b.dataset.tab)
+setTab('pieces')
+
 let toastTimer
 function toast(text) {
   $('toast').textContent = text
@@ -648,6 +795,56 @@ function toast(text) {
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => delete $('toast').dataset.show, 3500)
 }
+
+// ---------- menus de cor e câmera ----------
+const MENUS = { 'color-open': 'color-menu', 'camera-open': 'camera-menu' }
+function toggleMenu(button, open) {
+  $(MENUS[button]).hidden = !open
+  $(button).setAttribute('aria-expanded', open)
+}
+for (const [button, menu] of Object.entries(MENUS)) {
+  $(button).onclick = () => toggleMenu(button, $(menu).hidden)
+  addEventListener('pointerdown', (e) => {
+    if (!$(menu).contains(e.target) && !$(button).contains(e.target)) toggleMenu(button, false)
+  }, true)
+}
+
+function setClay(color) {
+  clay = color
+  localStorage.setItem('clay', color)
+  syncScene()
+  $('clay-dot').style.background = color
+  // Em massinha clara, o círculo do pincel precisa ser escuro pra aparecer.
+  const { l } = new THREE.Color(color).getHSL({}, THREE.SRGBColorSpace)
+  ring.material.color.set(l > 0.8 ? '#6b3f27' : '#ffd9bd')
+  for (const b of document.querySelectorAll('[data-clay]')) b.setAttribute('aria-pressed', b.dataset.clay === color)
+}
+const showColor = createColorPicker($('color-triangle'), (color) => {
+  setClay(color)
+  setUnsaved(true)
+})
+$('color-open').addEventListener('click', () => showColor(clay))
+for (const b of document.querySelectorAll('[data-clay]')) {
+  b.style.background = b.dataset.clay
+  b.onclick = () => {
+    setClay(b.dataset.clay)
+    showColor(clay)
+    setUnsaved(true)
+  }
+}
+
+function setCamera(mode) {
+  view.setMode(mode)
+  localStorage.setItem('camera', mode)
+  for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', b.dataset.view === mode)
+}
+for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => {
+  setCamera(b.dataset.view)
+  toggleMenu('camera-open', false)
+}
+const savedCamera = localStorage.getItem('camera')
+setCamera(document.querySelector(`[data-view="${CSS.escape(savedCamera ?? '')}"]`) ? savedCamera : 'orbit')
+setClay(clay)
 
 // ---------- pop-up com exemplo ----------
 const preview = new BrushPreview($('popup-canvas'))
@@ -683,7 +880,11 @@ const hidePopupIn = (ms) => {
   clearTimeout(popupTimer)
   popupTimer = setTimeout(hidePopup, ms)
 }
-addEventListener('pointerdown', hidePopup, true)
+addEventListener('pointerdown', (e) => {
+  hidePopup()
+  const editing = document.activeElement
+  if (editing?.matches('.list input[type=text]') && e.target !== editing) editing.blur()
+}, true)
 function explainBrush(button) {
   const [title, text] = HINTS[button.dataset.brush].split(': ')
   showPopup(button, title, text[0].toUpperCase() + text.slice(1), button.dataset.brush, true)
@@ -735,13 +936,23 @@ $('export').onclick = openPrint
 $('height').oninput = showPrint
 $('print-cancel').onclick = () => $('print').close()
 $('print-form').onsubmit = (e) => { e.preventDefault(); print() }
+$('help-close').onclick = () => $('help').close()
 $('new').onclick = create
 $('open').onclick = open
 $('save').onclick = save
 if (!desktop) $('open').hidden = $('save').hidden = $('export').hidden = true
 
 addEventListener('keydown', (e) => {
-  if ($('print').open) return
+  // No Mac, Cmd+H esconde o app; por isso só vale o Ctrl.
+  if (e.ctrlKey && e.code === 'KeyH' && !$('print').open) {
+    e.preventDefault()
+    if (e.repeat) return
+    if ($('help').open) $('help').close()
+    else if (idle()) $('help').showModal()
+    return
+  }
+  if (document.querySelector('dialog[open]')) return
+  if (e.key === 'Escape') for (const button of Object.keys(MENUS)) toggleMenu(button, false)
   const key = e.key.toLowerCase()
   if (e.key === 'Alt') e.preventDefault()
   if (e.ctrlKey || e.metaKey) {
@@ -813,6 +1024,5 @@ renderer.setAnimationLoop((time) => {
   for (const piece of model.pieces) piece.sculpt.flush()
   updateRing()
   showPen()
-  floor.position.y += (floorHeight - floor.position.y) * 0.2
   renderer.render(scene, camera)
 })

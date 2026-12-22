@@ -61,3 +61,40 @@ test('teclado: W aproxima, D leva a câmera pra direita, E sobe', () => {
   view.walk(0, 1, 0, 0.5)
   assert.ok(view.goal.target.y > start.target.y)
 })
+
+test('modo Reta não tem perspectiva e mantém o enquadramento', () => {
+  const view = settle(make())
+  const right = new Vector3(1, 0, 0).applyQuaternion(view.camera.quaternion)
+  const back = new Vector3(0, 0, 1).applyQuaternion(view.camera.quaternion)
+  const width = (depth) => onScreen(view, right.clone().addScaledVector(back, depth)).x
+  const middle = width(0)
+  assert.ok(width(1) / width(-1) > 1.3)
+  view.setMode('flat')
+  settle(view)
+  assert.ok(Math.abs(width(0) - middle) < 1e-3)
+  assert.ok(Math.abs(width(1) / width(-1) - 1) < 0.03)
+})
+
+test('modo Livre inclina, e voltar pro Normal endireita', () => {
+  const view = make()
+  const tilt = () => Math.abs(new Vector3(1, 0, 0).applyQuaternion(settle(view).camera.quaternion).y)
+  view.setMode('free')
+  view.rotate(100, 80)
+  view.rotate(100, 80)
+  assert.ok(tilt() > 0.05)
+  view.setMode('orbit')
+  assert.ok(tilt() < 1e-6)
+})
+
+test('modo Voo olha em volta sem sair do lugar e anda pra frente', () => {
+  const view = settle(make())
+  view.setMode('fly')
+  const place = view.camera.position.clone()
+  view.hold(new Vector3(0.5, 0, 0))
+  view.rotate(150, 40)
+  assert.ok(settle(view).camera.position.distanceTo(place) < 1e-6)
+  const ahead = view.camera.getWorldDirection(new Vector3())
+  view.walk(0, 0, 1, 0.5)
+  const moved = settle(view).camera.position.clone().sub(place)
+  assert.ok(moved.length() > 0.5 && moved.normalize().distanceTo(ahead) < 1e-6)
+})

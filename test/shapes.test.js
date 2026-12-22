@@ -87,3 +87,16 @@ test('histórico geral atravessa peças, transformação e fusão', () => {
   assert.ok(model.remove(second))
   assert.equal(model.remove(first), false)
 })
+
+test('renomear entra no histórico e ignora nome vazio', () => {
+  const model = new Model([{ name: 'Bola 1', mesh: ball() }])
+  const [piece] = model.pieces
+  assert.equal(model.rename(piece, '   '), false)
+  assert.equal(model.rename(piece, 'Bola 1'), false)
+  assert.ok(model.rename(piece, ' Cabeça da raposa '))
+  assert.equal(piece.name, 'Cabeça da raposa')
+  model.undo()
+  assert.equal(piece.name, 'Bola 1')
+  model.redo()
+  assert.equal(piece.name, 'Cabeça da raposa')
+})

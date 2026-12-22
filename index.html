@@ -19,6 +19,24 @@
         <button id="undo" title="Ctrl+Z">Desfazer</button>
         <button id="redo" title="Ctrl+Y">Refazer</button>
       </div>
+      <div class="panel menu-holder">
+        <button id="color-open" aria-expanded="false" aria-controls="color-menu"><i id="clay-dot"></i>Cor</button>
+        <div id="color-menu" class="menu" hidden>
+          <strong>Cor da massinha</strong>
+          <div class="swatches">
+            <button data-clay="#e9e5df" aria-label="Branco" title="Branco"></button>
+            <button data-clay="#c9b8a8" aria-label="Bege" title="Bege"></button>
+            <button data-clay="#8f9299" aria-label="Cinza" title="Cinza"></button>
+            <button data-clay="#4a4b50" aria-label="Grafite" title="Grafite"></button>
+            <button data-clay="#b8694b" aria-label="Terracota" title="Terracota"></button>
+            <button data-clay="#d99aa5" aria-label="Rosa" title="Rosa"></button>
+            <button data-clay="#7f9fc4" aria-label="Azul" title="Azul"></button>
+            <button data-clay="#8fae86" aria-label="Verde" title="Verde"></button>
+          </div>
+          <canvas id="color-triangle" aria-label="Escolher outra cor"></canvas>
+          <span>O anel muda o tom. O triângulo clareia e escurece.</span>
+        </div>
+      </div>
     </div>
 
     <div class="top right">
@@ -28,6 +46,15 @@
         <button id="zoom-in" aria-label="Aproximar">+</button>
         <button id="zoom-out" aria-label="Afastar">−</button>
         <button id="center">Centralizar</button>
+        <div class="menu-holder">
+          <button id="camera-open" aria-expanded="false" aria-controls="camera-menu">Câmera</button>
+          <div id="camera-menu" class="menu" hidden>
+            <button data-view="orbit"><strong>Normal</strong>Gira em volta do modelo.</button>
+            <button data-view="flat"><strong>Reta</strong>Sem perspectiva. Boa pra comparar proporções.</button>
+            <button data-view="free"><strong>Livre</strong>Gira e inclina pra qualquer lado.</button>
+            <button data-view="fly"><strong>Voo</strong>Olhe em volta e ande com W, A, S e D.</button>
+          </div>
+        </div>
       </div>
       <div class="status">
       <div id="pen" role="status">
@@ -37,8 +64,13 @@
         <div id="compass" role="group" aria-label="Lado que você está vendo"></div>
       </div>
       <section class="panel pieces" aria-label="Peças">
-        <h2>Peças</h2>
-        <div id="piece-list"></div>
+        <div class="tabs full" role="tablist">
+          <button role="tab" data-tab="pieces">Peças</button>
+          <button role="tab" data-tab="layers">Camadas</button>
+        </div>
+        <div id="tab-pieces">
+        <h2 class="simple-only">Peças</h2>
+        <div id="piece-list" class="list"></div>
         <h2>Adicionar</h2>
         <div class="shapes">
           <button data-shape="ball">Bola</button>
@@ -48,6 +80,19 @@
           <button data-shape="cube">Cubo</button>
         </div>
         <button id="fuse" title="Junta todas as peças numa só">Fundir tudo</button>
+        </div>
+        <div id="tab-layers" hidden>
+          <div id="layer-list" class="list"></div>
+          <div id="layer-tools" hidden>
+            <span id="layer-weight-text"></span>
+            <input id="layer-weight" type="range" min="0" max="100" aria-label="Intensidade da camada" />
+            <div class="shapes">
+              <button id="layer-bake" title="Soma esta camada na base">Juntar</button>
+              <button id="layer-remove">Apagar</button>
+            </div>
+          </div>
+          <button id="layer-add">Nova camada</button>
+        </div>
       </section>
     </div>
 
@@ -150,6 +195,43 @@
           <button id="print-go">Salvar STL</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="help" aria-labelledby="help-title">
+      <h2 id="help-title">Comandos</h2>
+      <div class="shortcuts">
+        <section>
+          <h3>Câmera</h3>
+          <dl>
+            <div><dt><kbd>W</kbd> <kbd>S</kbd></dt><dd>Aproximar e afastar</dd></div>
+            <div><dt><kbd>A</kbd> <kbd>D</kbd></dt><dd>Ir pros lados</dd></div>
+            <div><dt><kbd>Q</kbd> <kbd>E</kbd></dt><dd>Descer e subir</dd></div>
+            <div><dt>Botão direito</dt><dd>Girar</dd></div>
+            <div><dt>Botão do meio</dt><dd>Mover</dd></div>
+            <div><dt>Rodinha</dt><dd>Zoom onde está o cursor</dd></div>
+          </dl>
+        </section>
+        <section>
+          <h3>Esculpir</h3>
+          <dl>
+            <div><dt><kbd>1</kbd> a <kbd>9</kbd></dt><dd>Escolher o pincel</dd></div>
+            <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Diminuir e aumentar o pincel</dd></div>
+            <div><dt><kbd>Alt</kbd></dt><dd>Inverter: puxar vira empurrar</dd></div>
+            <div><dt><kbd>Delete</kbd></dt><dd>Apagar a peça, em Posicionar</dd></div>
+          </dl>
+        </section>
+        <section>
+          <h3>Projeto</h3>
+          <dl>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Desfazer</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>Refazer</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Salvar</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Abrir</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>H</kbd></dt><dd>Mostrar estes comandos</dd></div>
+          </dl>
+        </section>
+      </div>
+      <div class="actions"><button id="help-close">Fechar</button></div>
     </dialog>
 
     <div id="toast" role="status"></div>

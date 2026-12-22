@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Ray, Vector3 } from 'three'
+import { Matrix4, Ray, Vector3 } from 'three'
 import { remesh } from '../src/remesh.js'
 import { buildSphere, SculptMesh } from '../src/sculpt.js'
 
@@ -170,4 +170,80 @@ test('desfazer e refazer voltam exatamente', () => {
   assert.deepEqual(m.positions, sculpted)
   assert.ok(m.undo())
   assert.equal(m.undo(), false)
+})
+
+const near = (a, b, limit = 1e-5) => {
+  let worst = 0
+  for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]))
+  assert.ok(worst < limit, `diferença ${worst}`)
+}
+
+test('camada guarda só o que foi esculpido nela, com esconder e intensidade', () => {
+  const m = make()
+  const start = m.positions.slice()
+  m.addLayer('Camada 1')
+  paint(m, 'pull', SIDE, 1)
+  const full = m.positions.slice()
+  m.changeLayer(0, { visible: false })
+  near(m.positions, start)
+  assert.equal(m.canSculpt, false)
+  m.changeLayer(0, { visible: true, weight: 0.5 })
+  near(m.positions, start.map((x, i) => (x + full[i]) / 2))
+  // Esculpir com meia intensidade guarda o dobro, e a forma na tela não pula.
+  paint(m, 'inflate', new Vector3(0, 1, 0), 1)
+  const mixed = m.positions.slice()
+  m.changeLayer(0, { weight: 0.5 })
+  near(m.positions, mixed)
+  m.removeLayer(0)
+  near(m.positions, start)
+  assert.equal(m.active, -1)
+})
+
+test('desfazer e refazer tudo com camadas volta ao mesmo lugar', () => {
+  const m = make()
+  const start = m.positions.slice()
+  paint(m, 'pull', SIDE, 1)
+  m.addLayer('A')
+  paint(m, 'push', new Vector3(0, 1, 0), 1)
+  m.addLayer('B')
+  paint(m, 'clay', new Vector3(0, 0, 1), 1)
+  m.changeLayer(0, { weight: 0.3 })
+  m.transform(new Matrix4().makeRotationY(1).setPosition(1, 2, 3))
+  paint(m, 'inflate', new Vector3(1, 3, 3), 1)
+  m.bakeLayer(0)
+  m.replace(remesh(m.data, 5000))
+  assert.equal(m.layers.length, 0)
+  const end = m.positions.slice()
+  let steps = 0
+  while (m.undo()) steps++
+  near(m.positions, start)
+  assert.equal(m.layers.length, 0)
+  for (let i = 0; i < steps; i++) assert.ok(m.redo())
+  near(m.positions, end)
+  assert.equal(steps, 10)
+})
+
+test('girar a peça gira as camadas junto', () => {
+  const m = make()
+  const plain = make()
+  m.addLayer('A')
+  paint(m, 'pull', SIDE, 1)
+  const turn = new Matrix4().makeRotationX(0.7).setPosition(0, 1, 0)
+  m.transform(turn)
+  plain.transform(turn)
+  m.changeLayer(0, { visible: false })
+  near(m.positions, plain.positions)
+})
+
+test('juntar camada mantém a forma', () => {
+  const m = make()
+  m.addLayer('A')
+  paint(m, 'pull', SIDE, 1)
+  const shape = m.positions.slice()
+  m.bakeLayer(0)
+  assert.deepEqual(m.positions, shape)
+  assert.equal(m.layers.length, 0)
+  m.undo()
+  m.changeLayer(0, { visible: false })
+  assert.ok(Math.abs(reach(m, SIDE) - 1) < 1e-3)
 })

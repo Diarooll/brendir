@@ -60,6 +60,13 @@ export function buildSphere(subdivisions) {
   return { positions: new Float32Array(pts), index: new Uint32Array(faces) }
 }
 
+/** Quanto a camada pesa agora na forma. */
+const amount = (layer) => (layer.visible ? layer.weight : 0)
+
+/**
+ * positions é sempre a forma final: base + soma de cada camada × intensidade.
+ * Uma camada é { name, weight, visible, data }, com data guardando os deslocamentos.
+ */
 export class SculptMesh {
   constructor(mesh) {
     this.geometry = new BufferGeometry()
@@ -67,12 +74,82 @@ export class SculptMesh {
     this.redoStack = []
     this.stroke = null
     this.#setMesh(mesh)
+    this.layers = mesh.layers ?? []
+    this.active = mesh.active ?? -1 // -1 é a base
   }
 
   /** Troca a malha (ex.: depois de refazer), podendo desfazer. */
   replace(mesh) {
     this.#remember({ kind: 'mesh', mesh: this.data })
+    this.#loadMesh(mesh)
+  }
+
+  #loadMesh(mesh) {
     this.#setMesh(mesh)
+    // Malha nova sem camadas: o que havia nelas já está somado na forma.
+    this.layers = mesh.layers ?? []
+    this.active = mesh.active ?? -1
+  }
+
+  get activeLayer() {
+    return this.layers[this.active] ?? null
+  }
+
+  /** Dá pra esculpir se a camada escolhida estiver aparecendo. */
+  get canSculpt() {
+    return !this.activeLayer || amount(this.activeLayer) >= 0.05
+  }
+
+  /** Muda a forma pra refletir a lista nova. Não mexe no histórico. */
+  applyLayers(layers, active = this.active) {
+    const change = new Map()
+    for (const l of this.layers) change.set(l.data, -amount(l))
+    for (const l of layers) change.set(l.data, (change.get(l.data) ?? 0) + amount(l))
+    const p = this.positions
+    let moved = false
+    for (const [data, k] of change) {
+      if (!k) continue
+      for (let i = 0; i < data.length; i += 3) {
+        if (!data[i] && !data[i + 1] && !data[i + 2]) continue
+        p[i] += data[i] * k
+        p[i + 1] += data[i + 1] * k
+        p[i + 2] += data[i + 2] * k
+        this.#touch(i / 3)
+        moved = true
+      }
+    }
+    if (moved) this.bvh.refit()
+    this.layers = layers
+    this.active = active
+  }
+
+  /** Igual, mas podendo desfazer. before: estado antigo, se a mudança já vinha sendo mostrada. */
+  setLayers(layers, active = this.active, before = this.layerState) {
+    this.applyLayers(layers, active)
+    this.#remember({ kind: 'layers', ...before })
+  }
+
+  get layerState() {
+    return { layers: this.layers, active: this.active }
+  }
+
+  addLayer(name) {
+    this.setLayers([...this.layers, { name, weight: 1, visible: true, data: new Float32Array(this.positions.length) }], this.layers.length)
+  }
+
+  changeLayer(at, change, before) {
+    this.setLayers(this.layers.map((l, i) => (i === at ? { ...l, ...change } : l)), this.active, before)
+  }
+
+  removeLayer(at) {
+    this.setLayers(this.layers.filter((_, i) => i !== at), Math.min(at, this.layers.length - 2))
+  }
+
+  /** Soma a camada na base: a forma não muda, só a lista. */
+  bakeLayer(at) {
+    this.#remember({ kind: 'bake', ...this.layerState })
+    this.layers = this.layers.filter((_, i) => i !== at)
+    this.active = Math.min(at, this.layers.length) - 1
   }
 
   /** Volta a forma pra estas posições, sem histórico nem máscara. */
@@ -91,11 +168,18 @@ export class SculptMesh {
     const positions = this.positions.slice()
     const point = new Vector3()
     for (let i = 0; i < positions.length; i += 3) point.fromArray(positions, i).applyMatrix4(matrix).toArray(positions, i)
-    this.replace({ positions, index: this.index.slice(), mask: this.mask.slice() })
+    // As camadas guardam deslocamentos: giram e escalam, mas não saem do lugar.
+    const linear = matrix.clone().setPosition(0, 0, 0)
+    const layers = this.layers.map((l) => {
+      const data = l.data.slice()
+      for (let i = 0; i < data.length; i += 3) point.fromArray(data, i).applyMatrix4(linear).toArray(data, i)
+      return { ...l, data }
+    })
+    this.replace({ positions, index: this.index.slice(), mask: this.mask.slice(), layers, active: this.active })
   }
 
   get data() {
-    return { positions: this.positions, index: this.index, mask: this.mask }
+    return { positions: this.positions, index: this.index, mask: this.mask, ...this.layerState }
   }
 
   #setMesh({ positions, index, mask }) {
@@ -442,7 +526,10 @@ export class SculptMesh {
     const s = this.stroke
     this.stroke = null
     if (!s || !s.vertices.length) return { changed: false, stretched: false }
-    this.#remember({ kind: s.kind, vertices: Uint32Array.from(s.vertices), values: Float32Array.from(s.before) })
+    const layer = s.kind === 'move' ? this.activeLayer : null
+    const entry = { kind: s.kind, vertices: Uint32Array.from(s.vertices), values: Float32Array.from(s.before), layer }
+    if (layer) this.#store(layer, entry.vertices, entry.values)
+    this.#remember(entry)
     return { changed: true, stretched: s.kind === 'move' && this.#stretched(s.vertices) }
   }
 
@@ -458,6 +545,16 @@ export class SculptMesh {
         total += 3
       }
     return long > total * 0.06
+  }
+
+  /** Guarda na camada o quanto estes vértices andaram desde "before". */
+  #store(layer, vertices, before) {
+    const k = 1 / amount(layer)
+    for (let i = 0; i < vertices.length; i++)
+      for (let c = 0; c < 3; c++) {
+        const o = vertices[i] * 3 + c
+        layer.data[o] += (this.positions[o] - before[i * 3 + c]) * k
+      }
   }
 
   /** Muda a máscara inteira: fn recebe o valor antigo e devolve o novo. */
@@ -493,10 +590,19 @@ export class SculptMesh {
     const entry = from.pop()
     if (entry.kind === 'mesh') {
       to.push({ kind: 'mesh', mesh: this.data })
-      this.#setMesh(entry.mesh)
+      this.#loadMesh(entry.mesh)
       return true
     }
-    const { kind, vertices, values } = entry
+    if (entry.kind === 'layers' || entry.kind === 'bake') {
+      to.push({ kind: entry.kind, ...this.layerState })
+      if (entry.kind === 'layers') this.applyLayers(entry.layers, entry.active)
+      else {
+        this.layers = entry.layers
+        this.active = entry.active
+      }
+      return true
+    }
+    const { kind, vertices, values, layer } = entry
     const target = kind === 'mask' ? this.mask : this.positions
     const size = kind === 'mask' ? 1 : 3
     const other = new Float32Array(values.length)
@@ -508,7 +614,8 @@ export class SculptMesh {
       }
       this.#touch(vertices[i])
     }
-    to.push({ kind, vertices, values: other })
+    if (layer) this.#store(layer, vertices, other)
+    to.push({ kind, vertices, values: other, layer })
     if (kind !== 'mask') this.bvh.refit()
     return true
   }
