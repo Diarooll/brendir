@@ -138,7 +138,11 @@ select { height: 38px; padding: 0 10px; border: 0; border-radius: 11px; backgrou
 .list button[aria-pressed='true'] { padding-right: 46px; }
 .list .pencil { position: absolute; right: 0; top: 0; width: 44px; height: 40px; padding: 0; display: grid; place-content: center; color: var(--on-accent); }
 .list .pencil:hover { background: #cf9270; }
-.pencil svg { width: 18px; height: 18px; stroke-width: 2.8; }
+.list .trash { position: absolute; right: 0; top: 0; width: 36px; height: 40px; padding: 0; display: grid; place-content: center; color: var(--on-accent); }
+.list .trash:hover { background: #cf9270; }
+.can-remove .pencil { right: 36px; width: 36px; }
+.can-remove button[aria-pressed='true'] { padding-right: 76px; }
+.trash svg, .pencil svg { width: 18px; height: 18px; stroke-width: 2.8; }
 .list input { width: 100%; height: 40px; padding: 0 12px; border: 0; border-radius: 11px; background: var(--bg); color: var(--text); font: inherit; user-select: text; }
 .shapes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
 .shapes button { padding: 0 8px; background: var(--raised); }
@@ -242,7 +246,8 @@ body:has(#popup[data-show]) #hint { visibility: hidden; }
 #heads-list img { width: min(100%, 118px); aspect-ratio: 1; }
 #wear-size { margin: 0 0 14px; background: var(--raised); }
 @media (max-height: 800px) {
-  .brushes button { height: 50px; gap: 0; }
+  .brushes button { height: 48px; gap: 0; }
+  .brushes svg { width: 21px; height: 21px; }
   #heads-list img { width: 88px; }
 }
 
@@ -271,3 +276,7 @@ body:has(#popup[data-show]) #hint { visibility: hidden; }
 .about .icon svg { width: 18px; height: 18px; }
 .about input { width: 100%; height: 38px; padding: 0 10px; border: 0; border-radius: 9px; background: var(--panel); color: var(--text); font: inherit; user-select: text; }
 #version { margin-top: auto; padding-top: 30px; color: var(--muted); font-size: 13px; }
+
+#lasso { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; visibility: hidden; }
+#lasso[data-on] { visibility: visible; }
+#lasso-line { fill: rgb(232 169 131 / 0.22); stroke: #b8623a; stroke-width: 2; stroke-dasharray: 7 5; }

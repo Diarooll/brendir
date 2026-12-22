@@ -1,6 +1,6 @@
 {
   "name": "brendir",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "Brendir: escultura 3D com caneta",
   "author": "Diego",
@@ -26,7 +26,8 @@
       "output": "release"
     },
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "executableName": "BrendirApp"
     },
     "nsis": {
       "artifactName": "brendir.${ext}",

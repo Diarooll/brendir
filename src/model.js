@@ -8,7 +8,7 @@ export class Model {
     this.undoStack = []
     this.redoStack = []
     this.pieces = pieces.map(({ name, mesh }) => ({ name, sculpt: new SculptMesh(mesh) }))
-    this.selected = this.pieces[0]
+    this.selected = this.pieces[0] ?? null // null: não há nenhuma peça
   }
 
   get meshes() {
@@ -49,11 +49,18 @@ export class Model {
   }
 
   remove(piece) {
-    if (this.pieces.length < 2) return false
     const at = this.pieces.indexOf(piece)
+    if (at < 0) return false
     const rest = this.pieces.filter((p) => p !== piece)
-    this.#setList(rest, rest[Math.max(0, at - 1)])
+    this.#setList(rest, rest[Math.max(0, at - 1)] ?? null)
     return true
+  }
+
+  /** meshes: uma por peça; undefined mantém a peça como está, null tira. Tudo num passo só do desfazer. */
+  swapAll(meshes) {
+    const next = new Map(this.pieces.map((piece, i) => [piece, meshes[i] === undefined ? piece : meshes[i] && { name: piece.name, sculpt: new SculptMesh(meshes[i]) }]))
+    const rest = [...next.values()].filter(Boolean)
+    this.#setList(rest, next.get(this.selected) || rest[0] || null)
   }
 
   /** Troca todas as peças por uma só. */

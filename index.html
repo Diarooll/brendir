@@ -143,6 +143,10 @@
         <svg viewBox="0 0 32 32"><path d="M16 3c4 3 7 4 11 4 0 11-3 18-11 22C8 25 5 18 5 7c4 0 7-1 11-4z" /></svg>
         Máscara
       </button>
+      <button data-brush="lasso">
+        <svg viewBox="0 0 32 32"><path d="M9 20C4 17 3 12 7 8c5-5 16-5 20 0 4 5-1 12-10 13-4 0-7-1-8-3-1-3 5-4 6 0 1 5-3 8-7 10" stroke-dasharray="4.5 4" /></svg>
+        Laço
+      </button>
       <button data-brush="place">
         <svg viewBox="0 0 32 32"><path d="M16 3v26M3 16h26M12 7l4-4 4 4M12 25l4 4 4-4M7 12l-4 4 4 4M25 12l4 4-4 4" /></svg>
         Mover
@@ -169,7 +173,7 @@
       <div class="panel" id="place-tools" hidden>
         <button id="piece-copy">Duplicar</button>
         <button id="piece-mirror" title="Cria uma cópia do outro lado">Espelhar</button>
-        <button id="piece-remove" title="Delete">Apagar</button>
+        <button id="piece-remove" title="Delete">Excluir</button>
       </div>
       <div class="panel" id="paint-tools" hidden>
         <button data-ink class="with-dot"><i class="dot"></i>Cor</button>
@@ -210,6 +214,7 @@
       </div>
     </div>
 
+    <svg id="lasso" aria-hidden="true"><polygon id="lasso-line" /></svg>
     <button id="help-open"><kbd>Ctrl</kbd> <kbd>H</kbd> Comandos</button>
     <div id="gizmo-label" hidden></div>
 
@@ -268,7 +273,7 @@
             <div><dt><kbd>G</kbd></dt><dd>Mover a peça; de novo, volta pro pincel</dd></div>
             <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Diminuir e aumentar o pincel</dd></div>
             <div><dt><kbd>Alt</kbd></dt><dd>Inverter: puxar vira empurrar</dd></div>
-            <div><dt><kbd>Delete</kbd></dt><dd>Apagar a peça, em Mover</dd></div>
+            <div><dt><kbd>Delete</kbd></dt><dd>Excluir a peça escolhida</dd></div>
           </dl>
         </section>
         <section>

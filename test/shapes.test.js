@@ -85,7 +85,10 @@ test('histórico geral atravessa peças, transformação e fusão', () => {
   assert.deepEqual(second.sculpt.positions, moved)
   assert.notDeepEqual(first.sculpt.positions, start)
   assert.ok(model.remove(second))
-  assert.equal(model.remove(first), false)
+  assert.ok(model.remove(first)) // dá pra excluir até a última
+  assert.equal(model.selected, null)
+  assert.ok(model.undo())
+  assert.equal(model.selected, first)
 })
 
 test('renomear entra no histórico e ignora nome vazio', () => {

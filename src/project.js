@@ -47,7 +47,7 @@ export async function unpackProject(bytes) {
   }
   if (header.magic !== MAGIC) throw invalid()
   if (header.version > VERSION) throw new Error('Este projeto foi salvo numa versão mais nova do app.')
-  if (!Array.isArray(list) || !list.length) throw invalid()
+  if (!Array.isArray(list)) throw invalid()
   const size = list.reduce((n, p) => n + p.vertices * (16 + 12 * (p.layers?.length ?? 0) + (p.fur ? FUR * 4 : 0)) + p.triangles * 12, offset)
   if (raw.byteLength !== size) throw invalid()
 

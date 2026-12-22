@@ -109,10 +109,11 @@ const HINTS = {
   flatten: 'Achatar: deixa a área plana.',
   mask: 'Máscara: pinte o que você quer proteger dos outros pincéis.',
   place: 'Mover: setas levam, círculos giram, cubos esticam. A bolinha do canto muda o tamanho todo.',
+  lasso: 'Laço: contorne uma parte e solte. Tudo o que ficar dentro é cortado.',
   paint: 'Pintar: passe a caneta pra colorir. A cor não vai pra impressora.',
   fur: 'Pelo: passe a caneta pra nascer pelo. Ele só aparece na tela.',
 }
-const SIMPLE = ['pull', 'push', 'smooth', 'grab', 'inflate', 'place', 'paint', 'fur']
+const SIMPLE = ['pull', 'push', 'smooth', 'grab', 'inflate', 'lasso', 'place', 'paint', 'fur']
 const DETAIL = { low: 50000, medium: 150000, high: 350000 }
 const state = { brush: 'pull', size: 60, strength: 50, symmetry: true, mode: 'simple', detail: 'medium', maskErase: false, paint: 'paint', fur: 'fur', ink: '#d2682a' }
 let stroke = null // { id, piece, brush, x, y, pressure, grab? }
@@ -245,6 +246,7 @@ function refresh() {
 }
 /** Volta a câmera pra frente, mostrando o modelo inteiro. */
 function frame(side) {
+  if (!model.pieces.length) return view.reset(undefined, undefined, side)
   const { min, max } = bounds(model.meshes)
   const box = new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max))
   view.reset(box.getCenter(new THREE.Vector3()), Math.max(...box.getSize(new THREE.Vector3()).toArray()) / 2, side)
@@ -260,7 +262,7 @@ const gizmo = new Gizmo(view, $('gizmo-label'))
 scene.add(gizmo.object)
 
 function attachGizmo() {
-  if (state.brush !== 'place') return gizmo.hide()
+  if (state.brush !== 'place' || !model.selected) return gizmo.hide()
   gizmo.show(model.selected.sculpt.bvh.getBoundingBox(new THREE.Box3()).getCenter(new THREE.Vector3()))
 }
 function dragPiece(e) {
@@ -280,6 +282,52 @@ function dropPiece() {
   afterChange()
 }
 
+// ---------- laço ----------
+let lasso = null // { id, points }
+function drawLasso() {
+  $('lasso').toggleAttribute('data-on', !!lasso)
+  $('lasso-line').setAttribute('points', lasso?.points.map((p) => p.join()).join(' ') ?? '')
+}
+function extendLasso(e) {
+  const last = lasso.points.at(-1)
+  if (Math.hypot(e.clientX - last[0], e.clientY - last[1]) < 3) return
+  lasso.points.push([e.clientX, e.clientY])
+  drawLasso()
+}
+async function cutLasso() {
+  let { points } = lasso
+  lasso = null
+  drawLasso()
+  let area = 0
+  points.forEach(([x, y], i) => {
+    const [a, b] = points[(i + 1) % points.length]
+    area += (x * b - a * y) / 2
+  })
+  if (points.length < 3 || Math.abs(area) < 80 || !idle()) return
+  const every = Math.ceil(points.length / 240)
+  points = points.filter((_, i) => i % every === 0)
+  const r = canvas.getBoundingClientRect()
+  const shape = {
+    matrix: new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).toArray(),
+    width: r.width,
+    height: r.height,
+    pixel: view.pixelSize(1),
+  }
+  const meshes = await run('Cortando…', {
+    job: 'trim',
+    meshes: model.pieces.map(shapeOf),
+    points: points.map(([x, y]) => [x - r.left, y - r.top]),
+    view: shape,
+    symmetry: state.symmetry,
+  })
+  if (!meshes || meshes.every((m) => m === undefined)) return meshes && toast('O laço não pegou nenhuma peça.')
+  const hadLayers = model.pieces.some((p, i) => meshes[i] && p.sculpt.layers.length)
+  model.swapAll(meshes)
+  setStretched(null)
+  afterChange()
+  toast(hadLayers ? 'Cortado. As camadas foram juntadas; dá pra desfazer.' : 'Cortado. Ctrl+Z desfaz.')
+}
+
 // ---------- toques: esculpir no modelo, mexer a câmera fora dele ----------
 const fingers = new Map()
 let drag = null // { id, action, x, y }
@@ -293,7 +341,7 @@ function moveCamera(e) {
 
 canvas.addEventListener('pointerdown', (e) => {
   readPen(e)
-  if (stroke || busy || gizmo.dragging) return
+  if (stroke || lasso || busy || gizmo.dragging) return
   canvas.setPointerCapture(e.pointerId)
   if (e.button === 0 && !drag && !fingers.size && gizmo.begin(e.clientX, e.clientY)) {
     gizmo.drag.id = e.pointerId
@@ -306,6 +354,10 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (drag) return
   const sculpting = (e.button === 0 || e.button === 5) && !e.shiftKey && !e.ctrlKey && !e.metaKey
+  if (sculpting && state.brush === 'lasso') {
+    lasso = { id: e.pointerId, points: [[e.clientX, e.clientY]] }
+    return
+  }
   const hit = sculpting && pick(e.clientX, e.clientY)
   if (hit && state.brush === 'place') select(hit.object.userData.piece)
   if (hit && state.brush !== 'place') startStroke(e, hit)
@@ -322,6 +374,10 @@ canvas.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'touch') return moveFinger(e)
   hover = { x: e.clientX, y: e.clientY }
   if (gizmo.dragging) return
+  if (lasso?.id === e.pointerId) {
+    for (const point of e.getCoalescedEvents?.() ?? [e]) extendLasso(point)
+    return
+  }
   if (drag?.id === e.pointerId) return moveCamera(e)
   if (stroke?.id !== e.pointerId) return
   if (stroke.grab) return dragGrab(e)
@@ -348,6 +404,11 @@ function moveFinger(e) {
 }
 
 function release(e) {
+  if (lasso?.id === e.pointerId) {
+    if (e.type === 'pointerup') return void cutLasso()
+    lasso = null // interrompido: não corta nada
+    drawLasso()
+  }
   if (gizmo.drag?.id === e.pointerId) dropPiece()
   fingers.delete(e.pointerId)
   if (drag?.id === e.pointerId) drag = null
@@ -408,13 +469,13 @@ async function run(text, job) {
   }
 }
 const detail = () => DETAIL[state.mode === 'simple' ? 'medium' : state.detail]
-const idle = () => !busy && !stroke && !gizmo.dragging
+const idle = () => !busy && !stroke && !lasso && !gizmo.dragging
 
 /** Só a forma final, sem as camadas: é o que o trabalho pesado precisa. */
 const shapeOf = ({ sculpt: { positions, index, mask, fur, head } }) => ({ positions, index, mask, fur, head })
 
 async function remesh() {
-  if (!idle()) return
+  if (!idle() || !model.selected) return
   const piece = model.selected
   const mesh = await run('Refazendo a malha…', { job: 'remesh', mesh: shapeOf(piece), vertices: detail() })
   if (!mesh) return
@@ -446,7 +507,7 @@ async function addShape(kind) {
 /** "Bola 2" -> "Bola" */
 const baseName = (piece) => piece.name.replace(/ \d+$/, '')
 function copyPiece(change) {
-  if (!idle()) return
+  if (!idle() || !model.selected) return
   const { sculpt } = model.selected
   model.add(baseName(model.selected), change(sculpt.data))
   afterChange()
@@ -460,6 +521,7 @@ const duplicate = () =>
     head: head && { ...head, matrix: new THREE.Matrix4().makeTranslation(0.2, 0, 0).multiply(new THREE.Matrix4().fromArray(head.matrix)).toArray() },
   }))
 function mirrorPiece() {
+  if (!model.selected) return
   const { min, max } = bounds([model.selected.sculpt.data])
   if (Math.abs(min[0] + max[0]) < (max[0] - min[0]) * 0.1) {
     toast('Essa peça está no meio. Leve pra um lado antes de espelhar.')
@@ -468,7 +530,11 @@ function mirrorPiece() {
   copyPiece(mirrorMesh)
 }
 function removePiece() {
-  if (idle() && model.remove(model.selected)) afterChange()
+  if (!idle() || !model.selected) return
+  const { name } = model.selected
+  if (!model.remove(model.selected)) return
+  afterChange()
+  toast(`${name} foi excluído. Ctrl+Z traz de volta.`)
 }
 async function fuseAll() {
   if (!idle() || model.pieces.length < 2) return
@@ -521,7 +587,7 @@ async function addHead(id) {
   if (untouched) model.replaceAll(name, mesh)
   else {
     // Ao lado do que já existe, sem sobrepor.
-    const shift = bounds(model.meshes).max[0] - bounds([mesh]).min[0] + 0.2
+    const shift = model.pieces.length ? bounds(model.meshes).max[0] - bounds([mesh]).min[0] + 0.2 : 0
     for (let i = 0; i < mesh.positions.length; i += 3) mesh.positions[i] += shift
     mesh.head.matrix[12] += shift
     model.add(name, mesh)
@@ -532,7 +598,7 @@ async function addHead(id) {
 }
 async function wear() {
   const piece = model.selected
-  if (!idle() || !piece.sculpt.head || piece.sculpt.head.worn) return
+  if (!idle() || !piece?.sculpt.head || piece.sculpt.head.worn) return
   const mesh = await run('Transformando em máscara…', { job: 'wearable', mesh: shapeOf(piece) })
   if (!mesh) return
   piece.sculpt.replace(mesh)
@@ -567,6 +633,7 @@ function showPrint() {
 }
 function openPrint() {
   if (!idle()) return
+  if (!model.pieces.length) return toast('Não tem nenhuma peça pra exportar.')
   const height = wearHeight()
   $('wear-size').hidden = !height
   if (height) $('height').value = height
@@ -712,7 +779,6 @@ async function refreshHome() {
   fresh.onclick = create
   $('projects').replaceChildren(fresh, ...projects.map((p) => projectCard(p, p.name === current)))
 }
-const TRASH = '<svg viewBox="0 0 32 32"><path d="M6 9h20M12 9V5h8v4M9 9l1 18h12l1-18M14 14v8m4-8v8" /></svg>'
 function projectCard({ name, modified, thumb }, isOpen) {
   const card = document.createElement('article')
   const openIt = document.createElement('button')
@@ -811,12 +877,13 @@ function setBrush(brush) {
   $('mask-tools').hidden = brush !== 'mask'
   for (const name of ['place', 'paint', 'fur']) $(`${name}-tools`).hidden = brush !== name
   if (brush !== 'place') lastBrush = brush
-  $('strength').disabled = brush === 'grab'
+  $('strength').disabled = brush === 'grab' || brush === 'lasso'
+  $('size').disabled = brush === 'lasso'
   $('settings').hidden = brush === 'place'
   attachGizmo()
 }
 function showHint() {
-  const needed = stretched === model.selected
+  const needed = !!stretched && stretched === model.selected
   $('remesh').toggleAttribute('data-hint', needed)
   $('hint').hidden = !needed
   $('hint').textContent = 'A forma esticou bastante. Toque em "Refazer malha" pra recuperar o detalhe.'
@@ -853,6 +920,7 @@ function editName(row, name, label, rename, cancel = refresh) {
   input.select()
 }
 const PENCIL = '<svg viewBox="0 0 32 32"><path d="M6 26l1.5-6L21 6.5a3 3 0 0 1 4.5 4.5L12 24.5z" /></svg>'
+const TRASH = '<svg viewBox="0 0 32 32"><path d="M6 9h20M12 9V5h8v4M9 9l1 18h12l1-18M14 14v8m4-8v8" /></svg>'
 const EYE = '<svg viewBox="0 0 32 32"><path d="M3 16c4-7 8-9 13-9s9 2 13 9c-4 7-8 9-13 9s-9-2-13-9z" /><circle cx="16" cy="16" r="4" /></svg>'
 const EYE_CLOSED = '<svg viewBox="0 0 32 32"><path d="M3 13c4 6 8 8 13 8s9-2 13-8M8 19l-3 4m11-2v5m8-7 3 4" /></svg>'
 function iconButton(className, icon, label, onclick) {
@@ -865,7 +933,7 @@ function iconButton(className, icon, label, onclick) {
   return b
 }
 /** Linha de lista: tocar escolhe; a escolhida ganha o lápis de renomear. */
-function listRow({ name, chosen, choose, label, rename }) {
+function listRow({ name, chosen, choose, label, rename, remove }) {
   const row = document.createElement('div')
   const b = document.createElement('button')
   b.className = 'name'
@@ -877,6 +945,10 @@ function listRow({ name, chosen, choose, label, rename }) {
     const pencil = iconButton('pencil', PENCIL, `Renomear ${name}`, () => editName(row, name, label, rename))
     b.ondblclick = pencil.onclick
     row.append(pencil)
+    if (remove) {
+      row.classList.add('can-remove')
+      row.append(iconButton('trash', TRASH, `Excluir ${name}`, remove))
+    }
   }
   return row
 }
@@ -889,14 +961,15 @@ function refreshPieces() {
         choose: () => select(piece),
         label: 'Nome da peça',
         rename: (name) => model.rename(piece, name),
+        remove: removePiece,
       }),
     ),
   )
   const alone = model.pieces.length < 2
   $('fuse').hidden = alone
-  const { head } = model.selected.sculpt
+  const head = model.selected?.sculpt.head
   $('wear').hidden = !head || head.worn
-  $('piece-remove').disabled = alone
+  for (const id of ['piece-copy', 'piece-mirror', 'piece-remove']) $(id).disabled = !model.selected
 }
 function setMode(mode) {
   state.mode = mode
@@ -930,7 +1003,7 @@ function setTool(tool) {
 }
 /** Pinta ou cobre de pelo a peça escolhida inteira. */
 function coatAll(fn) {
-  if (!idle() || !model.selected.sculpt.changeFur(fn)?.changed) return
+  if (!idle() || !model.selected?.sculpt.changeFur(fn)?.changed) return
   model.changed(model.selected)
   afterChange()
 }
@@ -957,7 +1030,7 @@ function history(step) {
   afterChange()
 }
 function changeMask(fn) {
-  if (!idle() || !model.selected.sculpt.changeMask(fn).changed) return
+  if (!idle() || !model.selected?.sculpt.changeMask(fn).changed) return
   model.changed(model.selected)
   afterChange()
 }
@@ -968,6 +1041,12 @@ function layerChanged() {
   afterChange()
 }
 function refreshLayers() {
+  $('layer-add').disabled = !model.selected
+  if (!model.selected) {
+    $('layer-list').replaceChildren()
+    $('layer-tools').hidden = true
+    return
+  }
   const { sculpt } = model.selected
   const { layers, active } = sculpt
   const rows = layers.map((layer, i) => {
@@ -1026,7 +1105,7 @@ $('layer-weight').onchange = () => {
   layerChanged()
 }
 $('layer-add').onclick = () => {
-  if (!idle()) return
+  if (!idle() || !model.selected) return
   const { sculpt } = model.selected
   const used = new Set(sculpt.layers.map((l) => l.name))
   let n = 1
@@ -1138,7 +1217,7 @@ let popupTimer
 function showPopup(anchor, title, text, brush, animate) {
   $('popup-title').textContent = title
   $('popup-text').textContent = text
-  const example = brush !== 'place'
+  const example = brush !== 'place' && brush !== 'lasso'
   $('popup-canvas').hidden = !example
   if (example) {
     // Mesma proporção do pincel na bola inicial, vista na distância normal.
@@ -1281,7 +1360,7 @@ addEventListener('keydown', (e) => {
   const brush = Object.keys(HINTS)[Number(key) - 1]
   if (brush && idle()) setBrush(brush)
   if (key === 'g' && !e.repeat && idle()) setBrush(state.brush === 'place' ? lastBrush : 'place')
-  if (key === 'delete' && state.brush === 'place') removePiece()
+  if (key === 'delete' && !e.repeat) removePiece()
   if (key === '[') { setSlider('size', state.size - 8); explainSlider('size') }
   if (key === ']') { setSlider('size', state.size + 8); explainSlider('size') }
 })
@@ -1323,10 +1402,10 @@ function updateRing() {
   const r = canvas.getBoundingClientRect()
   const place = sizing ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : hover
   const onHandle = gizmo.dragging || (state.brush === 'place' && hover && gizmo.hover(hover.x, hover.y))
-  const hidden = drag || stroke?.grab || state.brush === 'place'
+  const hidden = drag || stroke?.grab || state.brush === 'place' || state.brush === 'lasso'
   const hit = place && !hidden && pick(place.x, place.y)
   ring.visible = !!hit
-  canvas.style.cursor = hit ? 'none' : onHandle ? 'pointer' : drag || stroke?.grab ? 'grabbing' : 'grab'
+  canvas.style.cursor = hit ? 'none' : onHandle ? 'pointer' : state.brush === 'lasso' && !drag ? 'crosshair' : drag || stroke?.grab ? 'grabbing' : 'grab'
   if (!hit) return
   ring.position.copy(hit.point)
   ring.quaternion.setFromUnitVectors(FORWARD, hit.face.normal)

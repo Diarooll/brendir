@@ -45,7 +45,7 @@ function deepen({ field, nx, ny, nz, h }, depth) {
 }
 
 /** Fica só com as partes grandes: joga fora lascas e bolhas fechadas. */
-export function keepMain({ positions, index }) {
+export function keepMain({ positions, index }, share = 0.03) {
   const count = positions.length / 3
   const parent = new Uint32Array(count).map((_, i) => i)
   const find = (i) => {
@@ -64,7 +64,7 @@ export function keepMain({ positions, index }) {
     const root = find(index[i])
     volume.set(root, (volume.get(root) ?? 0) + v)
   }
-  const limit = Math.max(...volume.values()) * 0.03
+  const limit = Math.max(...volume.values()) * share
   const moved = new Int32Array(count).fill(-1)
   const points = [], faces = []
   for (let i = 0; i < index.length; i++) {

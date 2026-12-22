@@ -1,6 +1,7 @@
 // Trabalho pesado fora da tela, pra ela não travar.
 import { buildHead } from './heads.js'
 import { wearable } from './hollow.js'
+import { trim } from './trim.js'
 import { remesh } from './remesh.js'
 import { buildShape, fuse, inspect, toSTL } from './shapes.js'
 
@@ -12,6 +13,7 @@ const jobs = {
     const head = buildHead(id, fur)
     return mask ? wearable(head) : head
   },
+  trim: ({ meshes, points, view, symmetry }) => meshes.map((m) => trim(m, points, view, symmetry)),
   wearable: ({ mesh }) => wearable(mesh),
   remesh: ({ mesh, vertices }) => remesh(mesh, vertices),
   fuse: ({ meshes, vertices }) => fuse(meshes, vertices),
