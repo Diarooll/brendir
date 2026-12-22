@@ -23,7 +23,8 @@ const canvas = $('stage')
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 const scene = new THREE.Scene()
-scene.background = new THREE.Color('#26272b')
+const BACKGROUND = '#26272b'
+scene.background = new THREE.Color(BACKGROUND)
 const view = new FreeCamera(canvas)
 const { camera } = view
 scene.add(camera)
@@ -363,7 +364,7 @@ canvas.addEventListener('wheel', (e) => {
 const WALK = { KeyW: [0, 0, 1], KeyS: [0, 0, -1], KeyA: [-1, 0, 0], KeyD: [1, 0, 0], KeyQ: [0, -1, 0], KeyE: [0, 1, 0] }
 const held = new Set()
 addEventListener('keydown', (e) => {
-  if (!WALK[e.code] || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]') || e.target.matches('select')) return
+  if (!WALK[e.code] || e.ctrlKey || e.metaKey || e.altKey || homeOpen() || document.querySelector('dialog[open]') || e.target.matches('select')) return
   held.add(e.code)
 })
 addEventListener('keyup', (e) => held.delete(e.code))
@@ -610,18 +611,37 @@ function setUnsaved(value) {
   unsaved = value
   desktop?.setUnsaved(value)
 }
+/** Foto do que está na tela agora, sem o pincel nem as setas. */
+async function takeThumb() {
+  const shown = [ring, gizmo.object].map((o) => [o, o.visible])
+  for (const [o] of shown) o.visible = false
+  scene.background.set('#303237') // a cor dos cartões em Meus projetos
+  renderer.render(scene, camera)
+  scene.background.set(BACKGROUND)
+  const small = new OffscreenCanvas(400, 300)
+  const scale = Math.max(small.width / canvas.width, small.height / canvas.height)
+  const w = canvas.width * scale, h = canvas.height * scale
+  small.getContext('2d').drawImage(canvas, (small.width - w) / 2, (small.height - h) / 2, w, h)
+  for (const [o, visible] of shown) o.visible = visible
+  return new Uint8Array(await (await small.convertToBlob({ type: 'image/webp', quality: 0.85 })).arrayBuffer())
+}
+function setProject(name) {
+  $('project-name').textContent = name ?? ''
+}
 async function save() {
   if (!desktop || !idle()) return false
   setBusy('Salvando…')
   try {
+    const thumb = await takeThumb().catch(() => null)
     const bytes = await packProject({ color: clay, fur: furSettings, pieces: model.pieces.map(({ name, sculpt }) => ({ name, mesh: sculpt.data })) })
-    const name = await desktop.save(bytes)
-    if (!name) return false
+    const name = await desktop.save(bytes, thumb)
+    setProject(name)
     setUnsaved(false)
-    toast(`Salvo em ${name}`)
+    toast(`Salvo em Meus projetos: ${name}`)
     return true
-  } catch {
-    toast('Não deu pra salvar. Tente outra pasta.')
+  } catch (error) {
+    console.error(error)
+    toast('Não deu pra salvar. Veja se há espaço no computador e tente de novo.')
     return false
   } finally {
     setBusy(null)
@@ -635,29 +655,141 @@ function show(pieces) {
   frame()
   setUnsaved(false)
 }
-async function open() {
-  if (!desktop || !idle() || !(await mayDiscard())) return
+async function openProject(name) {
+  if (!idle() || !(await mayDiscard())) return
   try {
-    const file = await desktop.open()
-    if (!file) return
-    const { pieces, color, fur } = await unpackProject(file.bytes)
-    await desktop.accept()
-    if (isColor(color)) {
-      setClay(color)
-    }
+    const { pieces, color, fur } = await unpackProject(await desktop.read(name))
+    await desktop.opened(name)
+    if (isColor(color)) setClay(color)
     for (const key of FUR_SLIDERS) if (Number.isFinite(fur?.[key])) setFur(key, fur[key])
     setFurVisible(fur?.visible !== false)
     show(pieces)
-    toast(`${file.name} aberto`)
+    setProject(name)
+    closeHome()
   } catch (error) {
-    toast(error.message.startsWith('Este') ? error.message : 'Não deu pra abrir esse arquivo.')
+    toast(error.message.startsWith('Este') ? error.message : 'Não deu pra abrir esse projeto.')
   }
 }
 async function create() {
   if (!idle() || !(await mayDiscard())) return
   await desktop?.forget()
   show(newBall())
+  setProject(null)
+  closeHome()
 }
+
+// ---------- tela inicial: os projetos ----------
+let working = false // já existe um modelo aberto pra onde voltar
+const homeOpen = () => !$('home').hidden
+/** Atrás da tela inicial nada recebe toque nem teclado. */
+function coverStage(on) {
+  $('home').hidden = !on
+  for (const el of document.body.children) if (!['home', 'toast', 'busy'].includes(el.id) && el.localName !== 'dialog') el.inert = on
+}
+function closeHome() {
+  working = true
+  coverStage(false)
+}
+async function openHome() {
+  if (!desktop || !idle()) return
+  try {
+    await refreshHome()
+    coverStage(true)
+  } catch (error) {
+    console.error(error)
+    toast('Não deu pra ler a pasta de projetos.')
+  }
+}
+const when = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+async function refreshHome() {
+  const { version, update, current, projects } = await desktop.list()
+  $('version').textContent = `Versão ${version}`
+  $('home-back').hidden = !working
+  if (update) showUpdate(update)
+  const fresh = document.createElement('button')
+  fresh.className = 'new-project'
+  fresh.innerHTML = '<svg viewBox="0 0 32 32"><path d="M16 6v20M6 16h20" /></svg>Novo projeto'
+  fresh.onclick = create
+  $('projects').replaceChildren(fresh, ...projects.map((p) => projectCard(p, p.name === current)))
+}
+const TRASH = '<svg viewBox="0 0 32 32"><path d="M6 9h20M12 9V5h8v4M9 9l1 18h12l1-18M14 14v8m4-8v8" /></svg>'
+function projectCard({ name, modified, thumb }, isOpen) {
+  const card = document.createElement('article')
+  const openIt = document.createElement('button')
+  openIt.className = 'picture'
+  openIt.setAttribute('aria-label', `Abrir ${name}`)
+  if (thumb) {
+    const image = new Image()
+    image.src = thumb
+    image.alt = ''
+    openIt.append(image)
+  } else openIt.textContent = 'Sem miniatura ainda'
+  // O que já está aberto só volta pra tela: reabrir perderia o que não foi salvo.
+  openIt.onclick = () => (isOpen && working ? closeHome() : openProject(name))
+  const row = document.createElement('div')
+  row.className = 'about'
+  const label = document.createElement('div')
+  const title = document.createElement('strong')
+  title.textContent = title.title = name
+  const date = document.createElement('span')
+  date.textContent = isOpen && working ? 'Aberto agora' : when.format(modified)
+  label.append(title, date)
+  row.append(
+    label,
+    iconButton('icon', PENCIL, `Renomear ${name}`, () => renameProject(label, name)),
+    iconButton('icon', TRASH, `Apagar ${name}`, () => removeProject(name, isOpen)),
+  )
+  card.append(openIt, row)
+  return card
+}
+function renameProject(label, name) {
+  editName(label, name, 'Nome do projeto', async (text) => {
+    try {
+      const next = await desktop.rename(name, text)
+      if ($('project-name').textContent === name) setProject(next)
+    } catch {
+      toast('Não deu pra trocar o nome.')
+    }
+    await refreshHome()
+  }, refreshHome)
+}
+async function removeProject(name, isOpen) {
+  try {
+    if (!(await desktop.remove(name))) return
+    // O modelo continua na tela; salvar cria um projeto novo.
+    if (isOpen && working) {
+      setProject(null)
+      setUnsaved(true)
+    }
+    await refreshHome()
+  } catch {
+    toast('Não deu pra apagar esse projeto.')
+  }
+}
+$('home-back').onclick = closeHome
+$('home-folder').onclick = () => desktop.folder()
+$('home-bring').onclick = async () => {
+  try {
+    const name = await desktop.bring()
+    if (!name) return
+    await refreshHome()
+    toast(`${name} agora está em Meus projetos.`)
+  } catch {
+    toast('Não deu pra trazer esse arquivo.')
+  }
+}
+function showUpdate(version) {
+  $('update').hidden = false
+  $('update-text').textContent = `A versão ${version} está pronta. Seus projetos continuam aqui.`
+  $('file-open').toggleAttribute('data-news', true)
+}
+desktop?.onUpdate(showUpdate)
+$('update-go').onclick = async () => {
+  if (!idle() || !(await mayDiscard())) return
+  setBusy('Atualizando. O app fecha e abre sozinho…')
+  desktop.installUpdate()
+}
+
 /** Pergunta antes de perder trabalho não salvo. */
 async function mayDiscard() {
   if (!unsaved || !desktop) return true
@@ -693,7 +825,7 @@ function setStretched(piece) {
   showHint()
 }
 /** Troca o nome ali mesmo na lista. Enter confirma, Esc cancela. */
-function editName(row, name, label, rename) {
+function editName(row, name, label, rename, cancel = refresh) {
   const input = document.createElement('input')
   input.type = 'text'
   input.maxLength = 40
@@ -703,8 +835,11 @@ function editName(row, name, label, rename) {
   const finish = (keep) => {
     if (done) return
     done = true
-    if (keep && rename(input.value)) afterChange()
-    else refresh()
+    if (!keep) return cancel()
+    const result = rename(input.value)
+    if (result instanceof Promise) return // quem chamou atualiza a tela quando terminar
+    if (result) afterChange()
+    else cancel()
   }
   input.onkeydown = (e) => {
     e.stopPropagation() // letras aqui são texto, não comandos
@@ -1032,7 +1167,7 @@ const hidePopupIn = (ms) => {
 addEventListener('pointerdown', (e) => {
   hidePopup()
   const editing = document.activeElement
-  if (editing?.matches('.list input[type=text]') && e.target !== editing) editing.blur()
+  if (editing?.matches('.list input[type=text], .about input') && e.target !== editing) editing.blur()
 }, true)
 function explainBrush(button) {
   const [title, text] = HINTS[button.dataset.brush].split(': ')
@@ -1114,26 +1249,27 @@ $('print-cancel').onclick = () => $('print').close()
 $('print-form').onsubmit = (e) => { e.preventDefault(); print() }
 $('help-close').onclick = () => $('help').close()
 $('new').onclick = create
-$('open').onclick = open
+$('open').onclick = openHome
 $('save').onclick = save
-if (!desktop) $('open').hidden = $('save').hidden = $('export').hidden = true
+if (desktop) openHome()
+else $('open').hidden = $('save').hidden = $('export').hidden = true
 
 addEventListener('keydown', (e) => {
   // No Mac, Cmd+H esconde o app; por isso só vale o Ctrl.
-  if (e.ctrlKey && e.code === 'KeyH' && !$('print').open && !$('heads').open) {
+  if (e.ctrlKey && e.code === 'KeyH' && !$('print').open && !$('heads').open && !homeOpen()) {
     e.preventDefault()
     if (e.repeat) return
     if ($('help').open) $('help').close()
     else if (idle()) $('help').showModal()
     return
   }
-  if (document.querySelector('dialog[open]')) return
+  if (document.querySelector('dialog[open]') || homeOpen()) return
   if (e.key === 'Escape') $('color-menu').hidden = true
   if (e.key === 'Escape') for (const button of Object.keys(MENUS)) toggleMenu(button, false)
   const key = e.key.toLowerCase()
   if (e.key === 'Alt') e.preventDefault()
   if (e.ctrlKey || e.metaKey) {
-    const action = { z: () => history(e.shiftKey ? 'redo' : 'undo'), y: () => history('redo'), s: save, o: open }[key]
+    const action = { z: () => history(e.shiftKey ? 'redo' : 'undo'), y: () => history('redo'), s: save, o: openHome }[key]
     if (action) {
       e.preventDefault()
       if (!e.repeat || key === 'z' || key === 'y') action()

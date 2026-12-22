@@ -1,8 +1,8 @@
 {
-  "name": "para-meu-amor",
-  "version": "0.6.0",
+  "name": "brendir",
+  "version": "0.7.0",
   "private": true,
-  "description": "Protótipo de escultura 3D com caneta",
+  "description": "Brendir: escultura 3D com caneta",
   "author": "Diego",
   "type": "module",
   "main": "electron/main.cjs",
@@ -12,11 +12,12 @@
     "start": "vite build && electron .",
     "test": "node --test",
     "dist:win": "vite build && electron-builder --win nsis --x64 --publish never",
-    "thumbs": "electron tools/thumbs.cjs"
+    "thumbs": "electron tools/thumbs.cjs",
+    "release": "npm test && npm run dist:win && gh release create v$npm_package_version release/brendir.exe release/brendir.exe.blockmap release/latest.yml --title \"Brendir $npm_package_version\" --generate-notes"
   },
   "build": {
     "appId": "app.parameuamor.prototipo",
-    "productName": "Prototipo Escultura 3D",
+    "productName": "Brendir",
     "files": [
       "dist/**",
       "electron/**"
@@ -28,8 +29,13 @@
       "target": "nsis"
     },
     "nsis": {
-      "artifactName": "Instalar-Escultura-3D-${version}.${ext}",
+      "artifactName": "brendir.${ext}",
       "createDesktopShortcut": "always"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Diarooll",
+      "repo": "brendir"
     }
   },
   "devDependencies": {
@@ -39,5 +45,13 @@
     "three": "^0.188.0",
     "three-mesh-bvh": "^0.10.1",
     "vite": "^8.4.5"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
   }
 }

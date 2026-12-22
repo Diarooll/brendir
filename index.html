@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Protótipo de escultura 3D</title>
+    <title>Brendir</title>
   </head>
   <body>
     <canvas id="stage" aria-label="Modelo 3D"></canvas>
@@ -13,8 +13,8 @@
         <div class="menu-holder">
           <button id="file-open" aria-expanded="false" aria-controls="file-menu">Arquivo</button>
           <div id="file-menu" class="menu list-menu" hidden>
+            <button id="open">Meus projetos <kbd>Ctrl O</kbd></button>
             <button id="new">Novo</button>
-            <button id="open">Abrir <kbd>Ctrl O</kbd></button>
             <button id="save">Salvar <kbd>Ctrl S</kbd></button>
             <button id="export">Exportar pra impressora</button>
           </div>
@@ -23,6 +23,7 @@
         <button id="redo" class="icon" title="Refazer (Ctrl+Y)" aria-label="Refazer"><svg viewBox="0 0 32 32"><path d="m21 6 6 6-6 6m6-6H13a7 7 0 0 0 0 14h6" /></svg></button>
         <button id="color-open" class="icon" title="Cor da massinha" aria-label="Cor da massinha" aria-controls="color-menu"><i id="clay-dot" class="dot"></i></button>
       </div>
+      <span id="project-name"></span>
     </div>
 
     <div id="color-menu" class="menu" hidden>
@@ -275,13 +276,30 @@
             <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Desfazer</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>Refazer</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Salvar</dd></div>
-            <div><dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Abrir</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Meus projetos</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>H</kbd></dt><dd>Mostrar estes comandos</dd></div>
           </dl>
         </section>
       </div>
       <div class="actions"><button id="help-close">Fechar</button></div>
     </dialog>
+
+    <main id="home" hidden>
+      <div class="home-page">
+        <header>
+          <h1>Brendir</h1>
+          <button id="home-back">Voltar pro modelo</button>
+          <button id="home-folder">Abrir pasta</button>
+          <button id="home-bring" title="Copia pra cá um projeto salvo em outro lugar">Trazer arquivo</button>
+        </header>
+        <div id="update" role="status" hidden>
+          <span id="update-text"></span>
+          <button id="update-go">Atualizar</button>
+        </div>
+        <div id="projects"></div>
+        <footer id="version"></footer>
+      </div>
+    </main>
 
     <div id="toast" role="status"></div>
     <div id="busy" role="status"></div>
