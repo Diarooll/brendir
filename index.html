@@ -29,9 +29,12 @@
         <button id="zoom-out" aria-label="Afastar">−</button>
         <button id="center">Centralizar</button>
       </div>
+      <div class="status">
       <div id="pen" role="status">
         <span id="pen-text">Nenhuma caneta detectada ainda</span>
         <div class="track"><div id="pen-bar"></div></div>
+      </div>
+        <div id="compass" role="group" aria-label="Lado que você está vendo"></div>
       </div>
       <section class="panel pieces" aria-label="Peças">
         <h2>Peças</h2>
@@ -53,7 +56,7 @@
         <button data-set-mode="simple">Simples</button>
         <button data-set-mode="full">Completo</button>
       </div>
-      <nav class="panel brushes" aria-label="Pincéis">
+      <nav id="brushes" class="panel brushes" aria-label="Pincéis">
       <button data-brush="pull">
         <svg viewBox="0 0 32 32"><path d="M3 25h5c5 0 4-11 8-11s3 11 8 11h5" /><path d="M16 10V3m-3 3 3-3 3 3" /></svg>
         Puxar
@@ -127,6 +130,12 @@
           </select>
         </div>
       </div>
+    </div>
+
+    <div id="popup" role="status">
+      <strong id="popup-title"></strong>
+      <canvas id="popup-canvas" width="188" height="140"></canvas>
+      <span id="popup-text"></span>
     </div>
 
     <dialog id="print" aria-labelledby="print-title">

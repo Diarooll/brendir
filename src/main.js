@@ -4,8 +4,10 @@ import * as THREE from 'three'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { acceleratedRaycast } from 'three-mesh-bvh'
 import { FreeCamera } from './camera.js'
+import { createCompass } from './compass.js'
 import { createFloor } from './floor.js'
 import { Model } from './model.js'
+import { BrushPreview } from './preview.js'
 import { packProject, unpackProject } from './project.js'
 import { buildSphere, oppositeOf } from './sculpt.js'
 import { bounds, mirrorMesh, SHAPES } from './shapes.js'
@@ -109,6 +111,7 @@ let hover = null
 let pen = null
 let busy = false
 let unsaved = false
+let sizing = false // mexendo no tamanho: mostra o círculo no meio da tela
 let stretched = null // peça que precisa ter a malha refeita
 
 // ---------- escultura ----------
@@ -139,12 +142,14 @@ const target = (hit) => ({
 // O mouse não tem pressão, então usa um valor fixo no meio.
 const pressureOf = (e) => (e.pointerType === 'pen' ? e.pressure : 0.5)
 
+function dabStrength(brush, pressure) {
+  const force = (state.strength / 50) * Math.pow(pressure, 1.4)
+  return ['smooth', 'mask', 'unmask'].includes(brush) ? Math.min(1, force * 2.2) : force * 1.6
+}
 function dabAt(x, y, pressure) {
   const hit = pick(x, y)
   if (!hit) return
-  const force = (state.strength / 50) * Math.pow(pressure, 1.4)
-  const limited = ['smooth', 'mask', 'unmask'].includes(stroke.brush)
-  stroke.piece.sculpt.dab(stroke.brush, target(hit), limited ? Math.min(1, force * 2.2) : force * 1.6)
+  stroke.piece.sculpt.dab(stroke.brush, target(hit), dabStrength(stroke.brush, pressure))
 }
 
 function brushFor(e) {
@@ -212,10 +217,10 @@ function refresh() {
   attachGizmo()
 }
 /** Volta a câmera pra frente, mostrando o modelo inteiro. */
-function frame() {
+function frame(side) {
   const { min, max } = bounds(model.meshes)
   const box = new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max))
-  view.reset(box.getCenter(new THREE.Vector3()), Math.max(...box.getSize(new THREE.Vector3()).toArray()) / 2)
+  view.reset(box.getCenter(new THREE.Vector3()), Math.max(...box.getSize(new THREE.Vector3()).toArray()) / 2, side)
 }
 function select(piece) {
   if (piece === model.selected) return
@@ -280,6 +285,7 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId)
   if (e.pointerType === 'touch') {
     fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    view.hold()
     return
   }
   if (drag) return
@@ -287,7 +293,11 @@ canvas.addEventListener('pointerdown', (e) => {
   const hit = sculpting && pick(e.clientX, e.clientY)
   if (hit && state.brush === 'place') select(hit.object.userData.piece)
   if (hit && state.brush !== 'place') startStroke(e, hit)
-  else drag = { id: e.pointerId, action: e.button === 1 || e.shiftKey ? 'pan' : 'rotate', x: e.clientX, y: e.clientY }
+  else {
+    // Gira em volta do ponto tocado: de perto, o detalhe não foge da tela.
+    view.hold(pick(e.clientX, e.clientY)?.point)
+    drag = { id: e.pointerId, action: e.button === 1 || e.shiftKey ? 'pan' : 'rotate', x: e.clientX, y: e.clientY }
+  }
 })
 
 canvas.addEventListener('pointermove', (e) => {
@@ -332,11 +342,28 @@ canvas.addEventListener('wheel', (e) => {
   if (!stroke) view.zoom(Math.exp(THREE.MathUtils.clamp(e.deltaY, -120, 120) * 0.0016), e.clientX, e.clientY)
 }, { passive: false })
 
+// Teclado: W e S aproximam e afastam, A e D vão pros lados, Q e E descem e sobem.
+const WALK = { KeyW: [0, 0, 1], KeyS: [0, 0, -1], KeyA: [-1, 0, 0], KeyD: [1, 0, 0], KeyQ: [0, -1, 0], KeyE: [0, 1, 0] }
+const held = new Set()
+addEventListener('keydown', (e) => {
+  if (!WALK[e.code] || e.ctrlKey || e.metaKey || e.altKey || $('print').open || e.target.matches('select')) return
+  held.add(e.code)
+})
+addEventListener('keyup', (e) => held.delete(e.code))
+addEventListener('blur', () => held.clear())
+function walk(seconds) {
+  if (!held.size || stroke || gizmo.dragging) return
+  const sum = [0, 0, 0]
+  for (const code of held) WALK[code].forEach((n, i) => (sum[i] += n))
+  view.walk(...sum, seconds)
+}
+
 // "Girar" e "Mover": segure o botão e arraste. Serve quando o modelo ocupa a tela toda.
 for (const button of document.querySelectorAll('[data-camera]')) {
   button.addEventListener('pointerdown', (e) => {
     if (stroke || drag) return
     button.setPointerCapture(e.pointerId)
+    view.hold()
     drag = { id: e.pointerId, action: button.dataset.camera, x: e.clientX, y: e.clientY }
   })
   button.addEventListener('pointermove', (e) => { if (drag?.id === e.pointerId) moveCamera(e) })
@@ -622,15 +649,76 @@ function toast(text) {
   toastTimer = setTimeout(() => delete $('toast').dataset.show, 3500)
 }
 
-for (const b of document.querySelectorAll('[data-brush]')) b.onclick = () => setBrush(b.dataset.brush)
+// ---------- pop-up com exemplo ----------
+const preview = new BrushPreview($('popup-canvas'))
+let popupTimer
+/** anchor: botão ou controle ao lado de onde o pop-up aparece. */
+function showPopup(anchor, title, text, brush, animate) {
+  $('popup-title').textContent = title
+  $('popup-text').textContent = text
+  const example = brush !== 'place'
+  $('popup-canvas').hidden = !example
+  if (example) {
+    // Mesma proporção do pincel na bola inicial, vista na distância normal.
+    const radius = state.size * 0.0043
+    preview.start({ brush, radius, strength: dabStrength(brush, 0.6) }, animate)
+  } else preview.stop()
+  const popup = $('popup')
+  const a = anchor.getBoundingClientRect()
+  const beside = !!anchor.closest('.brushes')
+  const x = beside ? $('brushes').getBoundingClientRect().right + 12 : a.left + a.width / 2 - popup.offsetWidth / 2
+  const y = beside ? a.top + a.height / 2 - popup.offsetHeight / 2 : a.top - popup.offsetHeight - 22
+  popup.style.left = `${THREE.MathUtils.clamp(x, 12, innerWidth - popup.offsetWidth - 12)}px`
+  popup.style.top = `${THREE.MathUtils.clamp(y, 12, innerHeight - popup.offsetHeight - 12)}px`
+  popup.dataset.show = 'true'
+  clearTimeout(popupTimer)
+}
+function hidePopup() {
+  clearTimeout(popupTimer)
+  delete $('popup').dataset.show
+  preview.stop()
+  sizing = false
+}
+const hidePopupIn = (ms) => {
+  clearTimeout(popupTimer)
+  popupTimer = setTimeout(hidePopup, ms)
+}
+addEventListener('pointerdown', hidePopup, true)
+function explainBrush(button) {
+  const [title, text] = HINTS[button.dataset.brush].split(': ')
+  showPopup(button, title, text[0].toUpperCase() + text.slice(1), button.dataset.brush, true)
+}
+function explainSlider(key) {
+  const brush = state.brush === 'mask' && state.maskErase ? 'unmask' : state.brush
+  const [title, text] = key === 'size'
+    ? [`Tamanho: ${state.size}`, 'O círculo no modelo mostra o tamanho real.']
+    : [`Força: ${state.strength}%`, 'Na caneta, apertar mais aumenta a força.']
+  sizing = key === 'size'
+  showPopup($(key), title, text, brush, false)
+  hidePopupIn(1600)
+}
+
+for (const b of document.querySelectorAll('[data-brush]')) {
+  b.onclick = () => {
+    setBrush(b.dataset.brush)
+    explainBrush(b)
+    hidePopupIn(3500)
+  }
+  // Com mouse ou caneta parados em cima, explica antes mesmo de escolher.
+  b.onpointerenter = () => {
+    clearTimeout(popupTimer)
+    popupTimer = setTimeout(() => explainBrush(b), 350)
+  }
+  b.onpointerleave = () => hidePopupIn(150)
+}
 for (const b of document.querySelectorAll('[data-set-mode]')) b.onclick = () => setMode(b.dataset.setMode)
-for (const key of ['size', 'strength']) $(key).oninput = (e) => setSlider(key, e.target.value)
+for (const key of ['size', 'strength']) $(key).oninput = (e) => { setSlider(key, e.target.value); explainSlider(key) }
 $('symmetry').onclick = () => setSymmetry(!state.symmetry)
 $('undo').onclick = () => history('undo')
 $('redo').onclick = () => history('redo')
 $('zoom-in').onclick = () => view.zoom(0.82)
 $('zoom-out').onclick = () => view.zoom(1.22)
-$('center').onclick = frame
+$('center').onclick = () => frame()
 $('remesh').onclick = remesh
 $('detail').onchange = (e) => (state.detail = e.target.value)
 $('mask-paint').onclick = () => setMaskErase(false)
@@ -668,8 +756,8 @@ addEventListener('keydown', (e) => {
   const brush = Object.keys(HINTS)[Number(key) - 1]
   if (brush && !stroke) setBrush(brush)
   if (key === 'delete' && state.brush === 'place') removePiece()
-  if (key === '[') setSlider('size', state.size - 8)
-  if (key === ']') setSlider('size', state.size + 8)
+  if (key === '[') { setSlider('size', state.size - 8); explainSlider('size') }
+  if (key === ']') { setSlider('size', state.size + 8); explainSlider('size') }
 })
 addEventListener('contextmenu', (e) => e.preventDefault())
 
@@ -701,8 +789,10 @@ new ResizeObserver(() => {
 
 const FORWARD = new THREE.Vector3(0, 0, 1)
 function updateRing() {
-  const placing = state.brush === 'place'
-  const hit = hover && !drag && !placing && !stroke?.grab && pick(hover.x, hover.y)
+  const r = canvas.getBoundingClientRect()
+  const place = sizing ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : hover
+  const hidden = drag || stroke?.grab || state.brush === 'place'
+  const hit = place && !hidden && pick(place.x, place.y)
   ring.visible = !!hit
   canvas.style.cursor = hit ? 'none' : drag || stroke?.grab ? 'grabbing' : 'grab'
   if (!hit) return
@@ -711,7 +801,15 @@ function updateRing() {
   ring.scale.setScalar(worldRadius(hit.point))
 }
 
-renderer.setAnimationLoop(() => {
+const showSides = createCompass($('compass'), frame)
+let lastTime = performance.now()
+renderer.setAnimationLoop((time) => {
+  const seconds = Math.min(0.1, Math.max(0, time - lastTime) / 1000)
+  lastTime = time
+  walk(seconds)
+  view.update(seconds)
+  showSides(camera)
+  preview.tick()
   for (const piece of model.pieces) piece.sculpt.flush()
   updateRing()
   showPen()

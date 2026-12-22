@@ -75,6 +75,17 @@ export class SculptMesh {
     this.#setMesh(mesh)
   }
 
+  /** Volta a forma pra estas posições, sem histórico nem máscara. */
+  reset(positions) {
+    this.positions.set(positions)
+    this.mask.fill(0)
+    this.stroke = null
+    this.undoStack.length = this.redoStack.length = 0
+    for (let v = 0; v < this.count; v++) this.#touch(v)
+    this.bvh.refit()
+    this.flush()
+  }
+
   /** Move, gira ou escala a peça de vez, podendo desfazer. */
   transform(matrix) {
     const positions = this.positions.slice()
