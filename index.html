@@ -10,42 +10,41 @@
 
     <div class="top left">
       <div class="panel">
-        <button id="new">Novo</button>
-        <button id="open" title="Ctrl+O">Abrir</button>
-        <button id="save" title="Ctrl+S">Salvar</button>
-        <button id="export">Exportar</button>
-      </div>
-      <div class="panel">
-        <button id="undo" title="Ctrl+Z">Desfazer</button>
-        <button id="redo" title="Ctrl+Y">Refazer</button>
-      </div>
-      <div class="panel menu-holder">
-        <button id="color-open" aria-expanded="false" aria-controls="color-menu"><i id="clay-dot"></i>Cor</button>
-        <div id="color-menu" class="menu" hidden>
-          <strong>Cor da massinha</strong>
-          <div class="swatches">
-            <button data-clay="#e9e5df" aria-label="Branco" title="Branco"></button>
-            <button data-clay="#c9b8a8" aria-label="Bege" title="Bege"></button>
-            <button data-clay="#8f9299" aria-label="Cinza" title="Cinza"></button>
-            <button data-clay="#4a4b50" aria-label="Grafite" title="Grafite"></button>
-            <button data-clay="#b8694b" aria-label="Terracota" title="Terracota"></button>
-            <button data-clay="#d99aa5" aria-label="Rosa" title="Rosa"></button>
-            <button data-clay="#7f9fc4" aria-label="Azul" title="Azul"></button>
-            <button data-clay="#8fae86" aria-label="Verde" title="Verde"></button>
+        <div class="menu-holder">
+          <button id="file-open" aria-expanded="false" aria-controls="file-menu">Arquivo</button>
+          <div id="file-menu" class="menu list-menu" hidden>
+            <button id="new">Novo</button>
+            <button id="open">Abrir <kbd>Ctrl O</kbd></button>
+            <button id="save">Salvar <kbd>Ctrl S</kbd></button>
+            <button id="export">Exportar pra impressora</button>
           </div>
-          <canvas id="color-triangle" aria-label="Escolher outra cor"></canvas>
-          <span>O anel muda o tom. O triângulo clareia e escurece.</span>
         </div>
+        <button id="undo" class="icon" title="Desfazer (Ctrl+Z)" aria-label="Desfazer"><svg viewBox="0 0 32 32"><path d="M11 6 5 12l6 6M5 12h14a7 7 0 0 1 0 14h-6" /></svg></button>
+        <button id="redo" class="icon" title="Refazer (Ctrl+Y)" aria-label="Refazer"><svg viewBox="0 0 32 32"><path d="m21 6 6 6-6 6m6-6H13a7 7 0 0 0 0 14h6" /></svg></button>
+        <button id="color-open" class="icon" title="Cor da massinha" aria-label="Cor da massinha" aria-controls="color-menu"><i id="clay-dot" class="dot"></i></button>
       </div>
+    </div>
+
+    <div id="color-menu" class="menu" hidden>
+      <strong id="color-title">Cor da massinha</strong>
+      <div class="swatches">
+        <button data-clay="#e9e5df" aria-label="Branco" title="Branco"></button>
+        <button data-clay="#c9b8a8" aria-label="Bege" title="Bege"></button>
+        <button data-clay="#8f9299" aria-label="Cinza" title="Cinza"></button>
+        <button data-clay="#4a4b50" aria-label="Grafite" title="Grafite"></button>
+        <button data-clay="#b8694b" aria-label="Terracota" title="Terracota"></button>
+        <button data-clay="#d99aa5" aria-label="Rosa" title="Rosa"></button>
+        <button data-clay="#7f9fc4" aria-label="Azul" title="Azul"></button>
+        <button data-clay="#8fae86" aria-label="Verde" title="Verde"></button>
+      </div>
+      <canvas id="color-triangle" aria-label="Escolher outra cor"></canvas>
     </div>
 
     <div class="top right">
       <div class="panel">
-        <button data-camera="rotate" title="Segure e arraste">Girar</button>
-        <button data-camera="pan" title="Segure e arraste">Mover</button>
-        <button id="zoom-in" aria-label="Aproximar">+</button>
-        <button id="zoom-out" aria-label="Afastar">−</button>
-        <button id="center">Centralizar</button>
+        <button data-camera="rotate" class="icon" title="Girar: segure e arraste" aria-label="Girar a câmera"><svg viewBox="0 0 32 32"><path d="M26 16a10 10 0 1 1-3-7.1L26 12M26 5v7h-7" /></svg></button>
+        <button data-camera="pan" class="icon" title="Mover: segure e arraste" aria-label="Mover a câmera"><svg viewBox="0 0 32 32"><path d="M11 15V8a2 2 0 0 1 4 0v6-8a2 2 0 0 1 4 0v8-6a2 2 0 0 1 4 0v10c0 6-3 9-8 9-4 0-6-2-8-6l-2-4c-1-2 1-3 3-2z" /></svg></button>
+        <button id="center" class="icon" title="Centralizar" aria-label="Centralizar"><svg viewBox="0 0 32 32"><path d="M5 11V5h6m10 0h6v6m0 10v6h-6m-10 0H5v-6" /><circle cx="16" cy="16" r="3" /></svg></button>
         <div class="menu-holder">
           <button id="camera-open" aria-expanded="false" aria-controls="camera-menu">Câmera</button>
           <div id="camera-menu" class="menu" hidden>
@@ -53,14 +52,15 @@
             <button data-view="flat"><strong>Reta</strong>Sem perspectiva. Boa pra comparar proporções.</button>
             <button data-view="free"><strong>Livre</strong>Gira e inclina pra qualquer lado.</button>
             <button data-view="fly"><strong>Voo</strong>Olhe em volta e ande com W, A, S e D.</button>
+            <div class="zoom">Zoom <button id="zoom-out" aria-label="Afastar">−</button><button id="zoom-in" aria-label="Aproximar">+</button></div>
           </div>
         </div>
       </div>
       <div class="status">
-      <div id="pen" role="status">
-        <span id="pen-text">Nenhuma caneta detectada ainda</span>
-        <div class="track"><div id="pen-bar"></div></div>
-      </div>
+        <div id="pen" role="status" hidden>
+          <span id="pen-text"></span>
+          <div class="track"><div id="pen-bar"></div></div>
+        </div>
         <div id="compass" role="group" aria-label="Lado que você está vendo"></div>
       </div>
       <section class="panel pieces" aria-label="Peças">
@@ -69,17 +69,20 @@
           <button role="tab" data-tab="layers">Camadas</button>
         </div>
         <div id="tab-pieces">
-        <h2 class="simple-only">Peças</h2>
-        <div id="piece-list" class="list"></div>
-        <h2>Adicionar</h2>
-        <div class="shapes">
-          <button data-shape="ball">Bola</button>
-          <button data-shape="capsule">Cápsula</button>
-          <button data-shape="cone">Cone</button>
-          <button data-shape="cylinder">Cilindro</button>
-          <button data-shape="cube">Cubo</button>
-        </div>
-        <button id="fuse" title="Junta todas as peças numa só">Fundir tudo</button>
+          <div id="piece-list" class="list"></div>
+          <div class="menu-holder">
+            <button id="add-open" class="wide" aria-expanded="false" aria-controls="add-menu">Adicionar</button>
+            <div id="add-menu" class="menu" hidden>
+              <button data-shape="ball">Bola</button>
+              <button data-shape="capsule">Cápsula</button>
+              <button data-shape="cone">Cone</button>
+              <button data-shape="cylinder">Cilindro</button>
+              <button data-shape="cube">Cubo</button>
+              <button id="heads-open"><strong>Cabeças e máscaras</strong></button>
+            </div>
+          </div>
+          <button id="wear" class="wide" title="Deixa a cabeça oca, aberta atrás e com furos nos olhos">Virar máscara</button>
+          <button id="fuse" class="wide" title="Junta todas as peças numa só">Fundir tudo</button>
         </div>
         <div id="tab-layers" hidden>
           <div id="layer-list" class="list"></div>
@@ -91,7 +94,7 @@
               <button id="layer-remove">Apagar</button>
             </div>
           </div>
-          <button id="layer-add">Nova camada</button>
+          <button id="layer-add" class="wide">Nova camada</button>
         </div>
       </section>
     </div>
@@ -140,7 +143,15 @@
       </button>
       <button data-brush="place">
         <svg viewBox="0 0 32 32"><path d="M16 3v26M3 16h26M12 7l4-4 4 4M12 25l4 4 4-4M7 12l-4 4 4 4M25 12l4 4-4 4" /></svg>
-        Posicionar
+        Mover
+      </button>
+      <button data-brush="paint">
+        <svg viewBox="0 0 32 32"><path d="M27 5 14 18m-3 1c-4 0-3 6-8 7 6 3 13 0 12-4a4 4 0 0 0-4-3z" /></svg>
+        Pintar
+      </button>
+      <button data-brush="fur">
+        <svg viewBox="0 0 32 32"><path d="M4 27c0-8 1-13 4-18 1 5 2 8 2 11 1-7 3-12 6-16 1 6 1 10 1 15 2-5 4-9 7-12 1 7 2 13 4 20" /></svg>
+        Pelo
       </button>
       </nav>
     </div>
@@ -154,18 +165,38 @@
         <button id="mask-clear">Limpar tudo</button>
       </div>
       <div class="panel" id="place-tools" hidden>
-        <button data-gizmo="translate">Lugar</button>
-        <button data-gizmo="rotate">Rotação</button>
-        <button data-gizmo="scale">Tamanho</button>
-        <i class="divider"></i>
         <button id="piece-copy">Duplicar</button>
         <button id="piece-mirror" title="Cria uma cópia do outro lado">Espelhar</button>
         <button id="piece-remove" title="Delete">Apagar</button>
       </div>
-      <div class="panel settings">
+      <div class="panel" id="paint-tools" hidden>
+        <button data-ink class="with-dot"><i class="dot"></i>Cor</button>
+        <button data-tool="paint">Pintar</button>
+        <button data-tool="unpaint">Apagar</button>
+        <i class="divider"></i>
+        <button id="paint-all" title="Pinta a peça escolhida inteira">Pintar tudo</button>
+      </div>
+      <div class="panel" id="fur-tools" hidden>
+        <button data-ink class="with-dot"><i class="dot"></i>Cor</button>
+        <button data-tool="fur">Colocar</button>
+        <button data-tool="shave">Tirar</button>
+        <button data-tool="comb">Pentear</button>
+        <i class="divider"></i>
+        <button id="fur-all" title="Cobre a peça escolhida inteira">Cobrir tudo</button>
+        <div class="menu-holder">
+          <button id="fur-open" aria-expanded="false" aria-controls="fur-menu">Ajustar</button>
+          <div id="fur-menu" class="menu above" hidden>
+            <label>Comprimento <input id="fur-length" type="range" min="0" max="100" /></label>
+            <label>Volume <input id="fur-volume" type="range" min="0" max="100" /></label>
+            <label>Ondulado <input id="fur-curl" type="range" min="0" max="100" /></label>
+            <button id="fur-visible" class="switch" role="switch"><i></i>Mostrar pelo</button>
+          </div>
+        </div>
+      </div>
+      <div class="panel settings" id="settings">
         <label>Tamanho <input id="size" type="range" min="12" max="180" /></label>
         <label>Força <input id="strength" type="range" min="5" max="100" /></label>
-        <button id="symmetry" role="switch"><i></i>Simetria</button>
+        <button id="symmetry" class="switch" role="switch"><i></i>Simetria</button>
         <div class="remesh">
           <button id="remesh" title="Redistribui os triângulos onde o modelo esticou">Refazer malha</button>
           <select id="detail" class="full" aria-label="Detalhe da malha">
@@ -176,6 +207,9 @@
         </div>
       </div>
     </div>
+
+    <button id="help-open"><kbd>Ctrl</kbd> <kbd>H</kbd> Comandos</button>
+    <div id="gizmo-label" hidden></div>
 
     <div id="popup" role="status">
       <strong id="popup-title"></strong>
@@ -188,6 +222,7 @@
         <h2 id="print-title">Exportar pra impressora 3D</h2>
         <p>As peças são fundidas só no arquivo exportado. Seu projeto continua editável.</p>
         <label>Altura do modelo <input id="height" type="number" min="5" max="1000" value="80" required /> mm</label>
+        <button type="button" id="wear-size" hidden>Usar tamanho de rosto adulto</button>
         <p id="print-size"></p>
         <p id="print-warning" role="alert" hidden></p>
         <div class="actions">
@@ -195,6 +230,19 @@
           <button id="print-go">Salvar STL</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="heads" aria-labelledby="heads-title">
+      <header>
+        <h2 id="heads-title">Cabeças e máscaras</h2>
+        <div class="segments" role="group" aria-label="Tipo">
+          <button data-kind="head">Cabeça cheia</button>
+          <button data-kind="mask">Máscara de vestir</button>
+        </div>
+        <button id="heads-fur" class="switch" role="switch"><i></i>Com pelo</button>
+        <button id="heads-close">Fechar</button>
+      </header>
+      <div id="heads-list"></div>
     </dialog>
 
     <dialog id="help" aria-labelledby="help-title">
@@ -215,9 +263,10 @@
           <h3>Esculpir</h3>
           <dl>
             <div><dt><kbd>1</kbd> a <kbd>9</kbd></dt><dd>Escolher o pincel</dd></div>
+            <div><dt><kbd>G</kbd></dt><dd>Mover a peça; de novo, volta pro pincel</dd></div>
             <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Diminuir e aumentar o pincel</dd></div>
             <div><dt><kbd>Alt</kbd></dt><dd>Inverter: puxar vira empurrar</dd></div>
-            <div><dt><kbd>Delete</kbd></dt><dd>Apagar a peça, em Posicionar</dd></div>
+            <div><dt><kbd>Delete</kbd></dt><dd>Apagar a peça, em Mover</dd></div>
           </dl>
         </section>
         <section>

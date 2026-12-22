@@ -1,7 +1,7 @@
 // Formas prontas e operações com a malha inteira.
 import { BoxGeometry, CapsuleGeometry, ConeGeometry, CylinderGeometry } from 'three'
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
-import { remesh } from './remesh.js'
+import { FUR, remesh } from './remesh.js'
 import { buildSphere } from './sculpt.js'
 
 export const SHAPES = { ball: 'Bola', capsule: 'Cápsula', cone: 'Cone', cylinder: 'Cilindro', cube: 'Cubo' }
@@ -32,9 +32,13 @@ export function buildShape(kind) {
 }
 
 /** Cópia do outro lado do eixo X. Inverte os triângulos pra continuarem virados pra fora. */
-export function mirrorMesh({ positions, index, mask }) {
+export function mirrorMesh({ positions, index, mask, fur }) {
   const out = { positions: positions.slice(), index: index.slice(), mask: mask.slice() }
   for (let i = 0; i < out.positions.length; i += 3) out.positions[i] *= -1
+  if (fur) {
+    out.fur = fur.slice()
+    for (let i = 1; i < fur.length; i += FUR) out.fur[i] *= -1
+  }
   for (let i = 0; i < out.index.length; i += 3) {
     const b = out.index[i + 1]
     out.index[i + 1] = out.index[i + 2]
@@ -49,15 +53,17 @@ export function joinMeshes(meshes) {
   const positions = new Float32Array(total('positions'))
   const index = new Uint32Array(total('index'))
   const mask = new Float32Array(total('mask'))
+  const fur = meshes.some((m) => m.fur) ? new Float32Array(mask.length * FUR) : undefined
   let v = 0, i = 0
   for (const m of meshes) {
     positions.set(m.positions, v * 3)
     mask.set(m.mask, v)
+    if (m.fur) fur.set(m.fur, v * FUR)
     for (let k = 0; k < m.index.length; k++) index[i + k] = m.index[k] + v
     v += m.mask.length
     i += m.index.length
   }
-  return { positions, index, mask }
+  return { positions, index, mask, fur }
 }
 
 export const fuse = (meshes, vertices) => remesh(joinMeshes(meshes), vertices)

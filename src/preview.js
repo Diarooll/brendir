@@ -1,5 +1,6 @@
 // Exemplo ao vivo do pincel: uma bolinha esculpida de verdade, com o mesmo tamanho e força.
 import * as THREE from 'three'
+import { FUR_DEFAULTS, FurVisual, showPaint } from './fur.js'
 import { buildSphere, SculptMesh } from './sculpt.js'
 
 const STEPS = 16
@@ -30,7 +31,10 @@ export class BrushPreview {
       for (let c = 0; c < 3; c++) this.bumpy[i + c] *= k
     }
     this.sculpt = new SculptMesh(ball)
-    this.scene.add(new THREE.Mesh(this.sculpt.geometry, new THREE.MeshStandardMaterial({ color: '#d9a888', roughness: 0.6, vertexColors: true })))
+    const material = new THREE.MeshStandardMaterial({ color: '#d9a888', roughness: 0.6, vertexColors: true })
+    showPaint(material)
+    this.fur = new FurVisual(this.sculpt, { ...FUR_DEFAULTS, volume: 10 })
+    this.scene.add(new THREE.Mesh(this.sculpt.geometry, material), this.fur.object)
     this.ray = new THREE.Ray()
     this.step = 0
     this.settings = null
@@ -64,6 +68,7 @@ export class BrushPreview {
 
   #draw() {
     this.sculpt.flush()
+    this.fur.update(1, '#d9a888')
     this.renderer.render(this.scene, this.camera)
   }
 
@@ -71,13 +76,17 @@ export class BrushPreview {
     this.ray.origin.set(x, y, 5)
     this.ray.direction.set(0, 0, -1)
     const hit = this.sculpt.bvh.raycastFirst(this.ray, THREE.FrontSide)
-    return hit && { center: hit.point, normal: hit.face.normal, radius: this.settings.radius, symmetry: false }
+    return hit && { center: hit.point, normal: hit.face.normal, radius: this.settings.radius, symmetry: false, color: this.settings.color }
   }
 
   #begin() {
     const { brush } = this.settings
     this.sculpt.reset(FLAT_START[brush] ? this.bumpy : this.plain)
     this.step = 0
+    // Pra tirar, pentear ou apagar, a bolinha já começa com pelo ou tinta.
+    if (['shave', 'comb', 'unpaint'].includes(brush))
+      this.sculpt.changeFur((fur, o) => fur.set([brush === 'unpaint' ? 0 : 0.8, 0, -1, 0, ...this.settings.color, 1], o))
+    this.last = null
     this.sculpt.beginStroke()
     if (brush === 'grab') this.sculpt.beginGrab(this.#at(0.25, 0.35))
   }
@@ -88,6 +97,8 @@ export class BrushPreview {
     if (brush === 'grab') this.sculpt.moveGrab(new THREE.Vector3(0.45 * t, 0.55 * t, 0.2 * t))
     else {
       const at = this.#at(-0.5 + t, 0.18 * Math.sin(t * Math.PI))
+      if (at && this.last) at.move = at.center.clone().sub(this.last).normalize()
+      if (at) this.last = at.center
       if (at) this.sculpt.dab(brush, at, strength)
     }
     this.sculpt.flush()

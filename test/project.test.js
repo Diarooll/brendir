@@ -13,7 +13,7 @@ test('salvar e abrir devolve as mesmas peças', async () => {
   const { mesh } = pieces[1]
   mesh.layers = [{ name: 'Pelo', weight: 0.5, visible: false, data: mesh.positions.map((x) => x / 10) }]
   mesh.active = 0
-  const project = { pieces, color: '#e9e5df' }
+  const project = { pieces, color: '#e9e5df', fur: { length: 45, volume: 55, curl: 15, visible: true } }
   assert.deepEqual(await unpackProject(await packProject(project)), project)
 })
 
@@ -24,7 +24,7 @@ test('abre projetos da versão 1, de uma peça só', async () => {
   )
   const stream = new Blob([header, mesh.positions, mesh.index, mesh.mask]).stream().pipeThrough(new CompressionStream('gzip'))
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer())
-  assert.deepEqual(await unpackProject(bytes), { pieces: [{ name: 'Bola 1', mesh }], color: undefined })
+  assert.deepEqual(await unpackProject(bytes), { pieces: [{ name: 'Bola 1', mesh }], color: undefined, fur: undefined })
 })
 
 test('arquivo errado ou cortado dá erro claro', async () => {
@@ -34,4 +34,17 @@ test('arquivo errado ou cortado dá erro claro', async () => {
   const bad = piece('Bola 1', 3)
   bad.mesh.index[0] = 999999
   await assert.rejects(unpackProject(await packProject({ pieces: [bad] })), /não é um projeto/)
+})
+
+test('pelo, pintura e cabeça voltam do arquivo', async () => {
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1])
+  const index = new Uint32Array([0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3])
+  const fur = Float32Array.from({ length: 32 }, (_, i) => i / 32)
+  const head = { eyes: [0.3, 0.1, 0.12], matrix: Array.from({ length: 16 }, (_, i) => i), worn: true }
+  const settings = { length: 10, volume: 20, curl: 30, visible: false }
+  const bytes = await packProject({ color: '#ffffff', fur: settings, pieces: [{ name: 'A', mesh: { positions, index, mask: new Float32Array(4), fur, head } }] })
+  const back = await unpackProject(bytes)
+  assert.deepEqual(back.pieces[0].mesh.fur, fur)
+  assert.deepEqual(back.pieces[0].mesh.head, head)
+  assert.deepEqual(back.fur, settings)
 })

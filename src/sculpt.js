@@ -1,12 +1,17 @@
 // Núcleo da escultura: malha, pincéis e desfazer. Não depende da tela.
-import { BufferAttribute, BufferGeometry, Sphere, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, Matrix4, Sphere, Vector3 } from 'three'
 import { INTERSECTED, MeshBVH, NOT_INTERSECTED } from 'three-mesh-bvh'
+
+import { FUR } from './remesh.js'
 
 const MAX_UNDO = 60
 const MASK_SHADE = 0.62 // quanto a área protegida escurece
 
-export const BRUSHES = ['pull', 'push', 'smooth', 'grab', 'inflate', 'clay', 'crease', 'flatten', 'mask', 'unmask']
-const OPPOSITE = { pull: 'push', push: 'pull', mask: 'unmask', unmask: 'mask' }
+export const BRUSHES = ['pull', 'push', 'smooth', 'grab', 'inflate', 'clay', 'crease', 'flatten', 'mask', 'unmask', 'fur', 'shave', 'comb', 'paint', 'unpaint']
+/** Pincéis que mexem na cor e no pelo, sem mudar a forma. */
+export const COAT_BRUSHES = ['fur', 'shave', 'comb', 'paint', 'unpaint']
+const SIZES = { move: 3, mask: 1, fur: FUR }
+const OPPOSITE = { pull: 'push', push: 'pull', mask: 'unmask', unmask: 'mask', fur: 'shave', shave: 'fur', paint: 'unpaint', unpaint: 'paint' }
 /** Pincel usado com a borracha da caneta ou com Alt. */
 export const oppositeOf = (brush) => OPPOSITE[brush] ?? brush
 
@@ -60,6 +65,8 @@ export function buildSphere(subdivisions) {
   return { positions: new Float32Array(pts), index: new Uint32Array(faces) }
 }
 
+let nextMeshId = 1
+
 /** Quanto a camada pesa agora na forma. */
 const amount = (layer) => (layer.visible ? layer.weight : 0)
 
@@ -73,9 +80,7 @@ export class SculptMesh {
     this.undoStack = []
     this.redoStack = []
     this.stroke = null
-    this.#setMesh(mesh)
-    this.layers = mesh.layers ?? []
-    this.active = mesh.active ?? -1 // -1 é a base
+    this.#loadMesh(mesh)
   }
 
   /** Troca a malha (ex.: depois de refazer), podendo desfazer. */
@@ -88,7 +93,9 @@ export class SculptMesh {
     this.#setMesh(mesh)
     // Malha nova sem camadas: o que havia nelas já está somado na forma.
     this.layers = mesh.layers ?? []
-    this.active = mesh.active ?? -1
+    this.active = mesh.active ?? -1 // -1 é a base
+    // Só nas cabeças prontas: { eyes, matrix, worn }, pra saber onde furar os olhos da máscara.
+    this.head = mesh.head ?? null
   }
 
   get activeLayer() {
@@ -156,6 +163,8 @@ export class SculptMesh {
   reset(positions) {
     this.positions.set(positions)
     this.mask.fill(0)
+    if (this.fur) for (let i = 0; i < this.fur.length; i += FUR) this.fur[i] = this.fur[i + 7] = 0
+    this.furVersion++
     this.stroke = null
     this.undoStack.length = this.redoStack.length = 0
     for (let v = 0; v < this.count; v++) this.#touch(v)
@@ -175,25 +184,35 @@ export class SculptMesh {
       for (let i = 0; i < data.length; i += 3) point.fromArray(data, i).applyMatrix4(linear).toArray(data, i)
       return { ...l, data }
     })
-    this.replace({ positions, index: this.index.slice(), mask: this.mask.slice(), layers, active: this.active })
+    const fur = this.fur?.slice()
+    if (fur)
+      for (let i = 1; i < fur.length; i += FUR) point.fromArray(fur, i).applyMatrix4(linear).normalize().toArray(fur, i)
+    const head = this.head && { ...this.head, matrix: matrix.clone().multiply(new Matrix4().fromArray(this.head.matrix)).toArray() }
+    this.replace({ positions, index: this.index.slice(), mask: this.mask.slice(), fur, layers, active: this.active, head })
   }
 
   get data() {
-    return { positions: this.positions, index: this.index, mask: this.mask, ...this.layerState }
+    return { positions: this.positions, index: this.index, mask: this.mask, fur: this.fur, head: this.head, ...this.layerState }
   }
 
-  #setMesh({ positions, index, mask }) {
+  #setMesh({ positions, index, mask, fur }) {
     this.positions = positions
     this.index = index
     const count = (this.count = positions.length / 3)
     this.mask = mask ?? new Float32Array(count)
     this.normals = new Float32Array(positions.length)
     this.colors = new Uint8Array(positions.length)
+    this.fur = fur ?? null // pelo e cor de cada ponto (ver FUR)
+    this.skin = new Uint8Array(count * 4)
+    this.meshId = nextMeshId++
+    this.shapeVersion = (this.shapeVersion ?? 0) + 1
+    this.furVersion = (this.furVersion ?? 0) + 1
 
     this.geometry.dispose()
     this.geometry.setAttribute('position', new BufferAttribute(positions, 3))
     this.geometry.setAttribute('normal', new BufferAttribute(this.normals, 3))
     this.geometry.setAttribute('color', new BufferAttribute(this.colors, 3, true))
+    this.geometry.setAttribute('skin', new BufferAttribute(this.skin, 4, true))
     this.geometry.setIndex(new BufferAttribute(index, 1))
     // A BVH reordena os triângulos, então precisa vir antes da tabela de vizinhos.
     this.bvh = new MeshBVH(this.geometry)
@@ -275,11 +294,68 @@ export class SculptMesh {
       n[v * 3 + 1] = ny / l
       n[v * 3 + 2] = nz / l
       this.colors.fill(255 * (1 - this.mask[v] * MASK_SHADE), v * 3, v * 3 + 3)
+      if (this.fur) this.#paintSkin(v)
     }
+    this.shapeVersion++
+    if (this.fur) this.geometry.attributes.skin.needsUpdate = true
     this.geometry.attributes.color.needsUpdate = true
     this.geometry.attributes.position.needsUpdate = true
     this.geometry.attributes.normal.needsUpdate = true
     return true
+  }
+
+  #paintSkin(v) {
+    const { fur, skin } = this
+    for (let k = 0; k < 3; k++) skin[v * 4 + k] = fur[v * FUR + 4 + k] * 255
+    skin[v * 4 + 3] = fur[v * FUR + 7] * 255
+  }
+
+  /** O pelo só ocupa memória depois que alguém usa. */
+  #ensureFur() {
+    if (this.fur) return
+    this.fur = new Float32Array(this.count * FUR)
+    for (let v = 0; v < this.count; v++) {
+      this.fur.set([0, 0, -0.5, -0.8, 1, 1, 1, 0], v * FUR)
+      this.#paintSkin(v)
+    }
+  }
+
+  /** Muda o pelo da peça inteira: fn recebe (fur, posição na lista, vértice). */
+  changeFur(fn) {
+    this.#ensureFur()
+    this.beginStroke()
+    for (let v = 0; v < this.count; v++) {
+      this.#record('fur', v)
+      fn(this.fur, v * FUR, v)
+      this.#touch(v)
+    }
+    this.furVersion++
+    return this.endStroke()
+  }
+
+  /** color: [r, g, b]; move: pra onde a caneta andou (pode faltar no primeiro toque). */
+  #paintCoat(brush, all, strength, { color, move }) {
+    const { fur, weightA, weightB, mask } = this
+    for (const v of all) {
+      this.#record('fur', v)
+      const a = weightA[v], b = weightB[v], o = v * FUR
+      const w = Math.min(1, 2 * Math.max(a, b)) * Math.min(1, strength) * (1 - mask[v]) * 0.45
+      if (brush === 'shave') fur[o] = Math.max(0, fur[o] - w)
+      else if (brush === 'unpaint') fur[o + 7] *= 1 - w
+      else if (brush === 'comb') {
+        if (!move) continue
+        const side = (a - b) / (a + b) // do outro lado da simetria, X ao contrário
+        const to = [move.x * side, move.y, move.z]
+        for (let c = 0; c < 3; c++) fur[o + 1 + c] += (to[c] - fur[o + 1 + c]) * w
+      } else if (w > 0) {
+        // Tinta nova por cima da que já estava.
+        const old = fur[o + 7] * (1 - w), total = old + w
+        for (let c = 0; c < 3; c++) fur[o + 4 + c] = (fur[o + 4 + c] * old + color[c] * w) / total
+        fur[o + 7] = total
+        if (brush === 'fur' && fur[o] < 1) fur[o] = Math.min(1, fur[o] + w)
+      }
+    }
+    this.furVersion++
   }
 
   /**
@@ -371,11 +447,12 @@ export class SculptMesh {
     if (this.strokeMark[v] === this.strokeId) return
     this.strokeMark[v] = this.strokeId
     stroke.vertices.push(v)
-    if (kind === 'mask') stroke.before.push(this.mask[v])
-    else {
-      const o = v * 3
-      stroke.before.push(this.positions[o], this.positions[o + 1], this.positions[o + 2])
-    }
+    const size = SIZES[kind], from = this.#target(kind)
+    for (let k = 0; k < size; k++) stroke.before.push(from[v * size + k])
+  }
+
+  #target(kind) {
+    return { move: this.positions, mask: this.mask, fur: this.fur }[kind]
   }
 
   /**
@@ -384,10 +461,12 @@ export class SculptMesh {
    */
   dab(brush, at, strength) {
     if (!this.stroke || strength <= 0) return
+    if (COAT_BRUSHES.includes(brush)) this.#ensureFur()
     const area = this.#area(at, brush === 'smooth')
     const { all, nodes } = area
     if (!all.length) return
     if (brush === 'mask' || brush === 'unmask') this.#paintMask(all, brush === 'mask' ? strength : -strength)
+    else if (COAT_BRUSHES.includes(brush)) this.#paintCoat(brush, all, strength, at)
     else {
       for (const v of all) this.#record('move', v)
       if (brush === 'smooth') this.#smooth(all, at.radius, Math.min(1, strength))
@@ -603,8 +682,8 @@ export class SculptMesh {
       return true
     }
     const { kind, vertices, values, layer } = entry
-    const target = kind === 'mask' ? this.mask : this.positions
-    const size = kind === 'mask' ? 1 : 3
+    const target = this.#target(kind)
+    const size = SIZES[kind]
     const other = new Float32Array(values.length)
     for (let i = 0; i < vertices.length; i++) {
       const o = vertices[i] * size
@@ -616,7 +695,8 @@ export class SculptMesh {
     }
     if (layer) this.#store(layer, vertices, other)
     to.push({ kind, vertices, values: other, layer })
-    if (kind !== 'mask') this.bvh.refit()
+    if (kind === 'move') this.bvh.refit()
+    if (kind === 'fur') this.furVersion++
     return true
   }
 }

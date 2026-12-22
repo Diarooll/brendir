@@ -247,3 +247,31 @@ test('juntar camada mantém a forma', () => {
   m.changeLayer(0, { visible: false })
   assert.ok(Math.abs(reach(m, SIDE) - 1) < 1e-3)
 })
+
+test('pintar muda só a cor, com simetria e desfazer', () => {
+  const ball = buildSphere(4)
+  const sculpt = new SculptMesh(ball)
+  const before = sculpt.positions.slice()
+  const at = { center: new Vector3(0.6, 0, 0.8), normal: new Vector3(0.6, 0, 0.8), radius: 0.3, symmetry: true, color: [1, 0, 0] }
+  sculpt.beginStroke()
+  for (let i = 0; i < 12; i++) sculpt.dab('paint', at, 1)
+  assert.ok(sculpt.endStroke().changed)
+  assert.deepEqual(sculpt.positions, before)
+  const near = (x) => {
+    let best = 0, distance = Infinity
+    for (let v = 0; v < sculpt.count; v++) {
+      const d = Math.hypot(before[v * 3] - x, before[v * 3 + 1], before[v * 3 + 2] - 0.8)
+      if (d < distance) [best, distance] = [v, d]
+    }
+    return [...sculpt.fur.slice(best * 8, best * 8 + 8)]
+  }
+  for (const x of [0.6, -0.6]) {
+    const [amount, , , , r, g, , cover] = near(x)
+    assert.equal(amount, 0)
+    assert.ok(r > 0.99 && g < 0.01 && cover > 0.95)
+  }
+  sculpt.undo()
+  assert.ok(near(0.6)[7] === 0)
+  sculpt.redo()
+  assert.ok(near(0.6)[7] > 0.95)
+})

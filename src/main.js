@@ -1,15 +1,18 @@
 import '@fontsource-variable/nunito'
 import './style.css'
 import * as THREE from 'three'
-import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { acceleratedRaycast } from 'three-mesh-bvh'
 import { FreeCamera } from './camera.js'
 import { createColorPicker, isColor } from './color.js'
 import { createCompass } from './compass.js'
+import { FUR_DEFAULTS, FurVisual, showPaint } from './fur.js'
+import { Gizmo } from './gizmo.js'
+import { HEADS } from './heads.js'
+import { MM } from './hollow.js'
 import { Model } from './model.js'
 import { BrushPreview } from './preview.js'
 import { packProject, unpackProject } from './project.js'
-import { buildSphere, oppositeOf } from './sculpt.js'
+import { buildSphere, COAT_BRUSHES, oppositeOf } from './sculpt.js'
 import { bounds, mirrorMesh, SHAPES } from './shapes.js'
 import HeavyWorker from './worker.js?worker&inline'
 
@@ -40,11 +43,13 @@ const newBall = () => {
   const ball = buildSphere(7)
   return [{ name: 'Bola 1', mesh: { ...ball, mask: new Float32Array(ball.positions.length / 3) } }]
 }
-const DEFAULT_CLAY = '#c9b8a8'
-let clay = localStorage.getItem('clay')
+const DEFAULT_CLAY = '#e9e5df'
+let clay = localStorage.getItem('clay-color') // só existe se a pessoa escolheu uma cor
 if (!isColor(clay)) clay = DEFAULT_CLAY
 let model = new Model(newBall())
 const visuals = new Map() // peça -> objeto na cena
+const furs = new Map() // peça -> pelo
+const furSettings = { ...FUR_DEFAULTS }
 
 /** Deixa a cena igual à lista de peças. A peça escolhida fica mais clara. */
 function syncScene() {
@@ -53,6 +58,8 @@ function syncScene() {
       scene.remove(mesh)
       mesh.material.dispose()
       visuals.delete(piece)
+      furs.get(piece).dispose()
+      furs.delete(piece)
     }
   for (const piece of model.pieces) {
     let mesh = visuals.get(piece)
@@ -62,10 +69,16 @@ function syncScene() {
       mesh.frustumCulled = false
       mesh.matrixAutoUpdate = false
       mesh.userData.piece = piece
+      mesh.userData.paintDim = showPaint(mesh.material)
       visuals.set(piece, mesh)
+      const fur = new FurVisual(piece.sculpt, furSettings)
+      furs.set(piece, fur)
+      mesh.add(fur.object)
       scene.add(mesh)
     }
-    mesh.material.color.set(clay).multiplyScalar(piece === model.selected ? 1 : 0.5)
+    const dim = piece === model.selected ? 1 : 0.5
+    mesh.material.color.set(clay).multiplyScalar(dim)
+    mesh.userData.paintDim.value = dim
   }
 }
 syncScene()
@@ -94,11 +107,13 @@ const HINTS = {
   crease: 'Vincar: risca uma linha funda. Bom pra boca, pálpebra e dedos.',
   flatten: 'Achatar: deixa a área plana.',
   mask: 'Máscara: pinte o que você quer proteger dos outros pincéis.',
-  place: 'Posicionar: toque numa peça e arraste as setas.',
+  place: 'Mover: setas levam, círculos giram, cubos esticam. A bolinha do canto muda o tamanho todo.',
+  paint: 'Pintar: passe a caneta pra colorir. A cor não vai pra impressora.',
+  fur: 'Pelo: passe a caneta pra nascer pelo. Ele só aparece na tela.',
 }
-const SIMPLE = ['pull', 'push', 'smooth', 'grab', 'inflate', 'place']
+const SIMPLE = ['pull', 'push', 'smooth', 'grab', 'inflate', 'place', 'paint', 'fur']
 const DETAIL = { low: 50000, medium: 150000, high: 350000 }
-const state = { brush: 'pull', size: 60, strength: 50, symmetry: true, mode: 'simple', detail: 'medium', maskErase: false }
+const state = { brush: 'pull', size: 60, strength: 50, symmetry: true, mode: 'simple', detail: 'medium', maskErase: false, paint: 'paint', fur: 'fur', ink: '#d2682a' }
 let stroke = null // { id, piece, brush, x, y, pressure, grab? }
 let hover = null
 let pen = null
@@ -137,16 +152,30 @@ const pressureOf = (e) => (e.pointerType === 'pen' ? e.pressure : 0.5)
 
 function dabStrength(brush, pressure) {
   const force = (state.strength / 50) * Math.pow(pressure, 1.4)
+  if (COAT_BRUSHES.includes(brush)) return Math.min(1, force * 1.6)
   return ['smooth', 'mask', 'unmask'].includes(brush) ? Math.min(1, force * 2.2) : force * 1.6
 }
 function dabAt(x, y, pressure) {
   const hit = pick(x, y)
   if (!hit) return
-  stroke.piece.sculpt.dab(stroke.brush, target(hit), dabStrength(stroke.brush, pressure))
+  const at = target(hit)
+  if (COAT_BRUSHES.includes(stroke.brush)) {
+    at.color = inkNumbers()
+    if (stroke.last && stroke.last.distanceToSquared(hit.point) > 1e-10) at.move = hit.point.clone().sub(stroke.last).normalize()
+    stroke.last = hit.point.clone()
+  }
+  stroke.piece.sculpt.dab(stroke.brush, at, dabStrength(stroke.brush, pressure))
 }
 
+/** O que o pincel escolhido faz agora: Pelo, por exemplo, pode colocar, tirar ou pentear. */
+function activeBrush() {
+  if (state.brush === 'mask') return state.maskErase ? 'unmask' : 'mask'
+  if (state.brush === 'paint' || state.brush === 'fur') return state[state.brush]
+  return state.brush
+}
+const inkNumbers = () => [1, 3, 5].map((i) => parseInt(state.ink.slice(i, i + 2), 16) / 255)
 function brushFor(e) {
-  let brush = state.brush === 'mask' && state.maskErase ? 'unmask' : state.brush
+  let brush = activeBrush()
   if (e.altKey || e.button === 5) brush = oppositeOf(brush) // Alt ou borracha da caneta
   return brush
 }
@@ -155,7 +184,7 @@ function startStroke(e, hit) {
   const { piece } = hit.object.userData
   select(piece)
   const { sculpt } = piece
-  if (!sculpt.canSculpt && state.brush !== 'mask') {
+  if (!sculpt.canSculpt && !['mask', 'paint', 'fur'].includes(state.brush)) {
     toast('Essa camada está escondida ou fraca demais. Mostre a camada pra esculpir nela.')
     return
   }
@@ -226,31 +255,20 @@ function select(piece) {
 }
 
 // ---------- posicionar peças ----------
-const gizmo = new TransformControls(camera, canvas)
-const handle = new THREE.Object3D() // fica no centro da peça escolhida
-const handleStart = new THREE.Matrix4()
-gizmo.setSize(1.1)
-gizmo.setColors('#e8907f', '#a5c78a', '#8fb0dc', '#ffd9bd')
-scene.add(handle, gizmo.getHelper())
+const gizmo = new Gizmo(view, $('gizmo-label'))
+scene.add(gizmo.object)
 
 function attachGizmo() {
-  if (state.brush !== 'place') return gizmo.detach()
-  model.selected.sculpt.bvh.getBoundingBox(new THREE.Box3()).getCenter(handle.position)
-  handle.quaternion.identity()
-  handle.scale.setScalar(1)
-  handle.updateMatrixWorld()
-  handleStart.copy(handle.matrixWorld).invert()
-  gizmo.attach(handle)
+  if (state.brush !== 'place') return gizmo.hide()
+  gizmo.show(model.selected.sculpt.bvh.getBoundingBox(new THREE.Box3()).getCenter(new THREE.Vector3()))
 }
-gizmo.addEventListener('objectChange', () => {
-  // Não deixa a peça sumir nem virar do avesso.
-  handle.scale.clampScalar(0.08, 12)
-  handle.updateMatrixWorld()
+function dragPiece(e) {
   const mesh = visuals.get(model.selected)
-  mesh.matrix.multiplyMatrices(handle.matrixWorld, handleStart)
+  mesh.matrix.copy(gizmo.move(e.clientX, e.clientY))
   mesh.matrixWorldNeedsUpdate = true
-})
-gizmo.addEventListener('mouseUp', () => {
+}
+function dropPiece() {
+  gizmo.end()
   const piece = model.selected
   const mesh = visuals.get(piece)
   if (mesh.matrix.equals(new THREE.Matrix4())) return
@@ -259,10 +277,6 @@ gizmo.addEventListener('mouseUp', () => {
   mesh.matrixWorldNeedsUpdate = true
   model.changed(piece)
   afterChange()
-})
-function setGizmoMode(mode) {
-  gizmo.setMode(mode)
-  for (const b of document.querySelectorAll('[data-gizmo]')) b.setAttribute('aria-pressed', b.dataset.gizmo === mode)
 }
 
 // ---------- toques: esculpir no modelo, mexer a câmera fora dele ----------
@@ -280,6 +294,10 @@ canvas.addEventListener('pointerdown', (e) => {
   readPen(e)
   if (stroke || busy || gizmo.dragging) return
   canvas.setPointerCapture(e.pointerId)
+  if (e.button === 0 && !drag && !fingers.size && gizmo.begin(e.clientX, e.clientY)) {
+    gizmo.drag.id = e.pointerId
+    return
+  }
   if (e.pointerType === 'touch') {
     fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
     view.hold()
@@ -299,6 +317,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
 canvas.addEventListener('pointermove', (e) => {
   readPen(e)
+  if (gizmo.drag?.id === e.pointerId) return dragPiece(e)
   if (e.pointerType === 'touch') return moveFinger(e)
   hover = { x: e.clientX, y: e.clientY }
   if (gizmo.dragging) return
@@ -328,6 +347,7 @@ function moveFinger(e) {
 }
 
 function release(e) {
+  if (gizmo.drag?.id === e.pointerId) dropPiece()
   fingers.delete(e.pointerId)
   if (drag?.id === e.pointerId) drag = null
   if (stroke?.id === e.pointerId) finishStroke()
@@ -390,7 +410,7 @@ const detail = () => DETAIL[state.mode === 'simple' ? 'medium' : state.detail]
 const idle = () => !busy && !stroke && !gizmo.dragging
 
 /** Só a forma final, sem as camadas: é o que o trabalho pesado precisa. */
-const shapeOf = ({ sculpt: { positions, index, mask } }) => ({ positions, index, mask })
+const shapeOf = ({ sculpt: { positions, index, mask, fur, head } }) => ({ positions, index, mask, fur, head })
 
 async function remesh() {
   if (!idle()) return
@@ -398,6 +418,7 @@ async function remesh() {
   const mesh = await run('Refazendo a malha…', { job: 'remesh', mesh: shapeOf(piece), vertices: detail() })
   if (!mesh) return
   const hadLayers = piece.sculpt.layers.length > 0
+  mesh.head = piece.sculpt.head
   piece.sculpt.replace(mesh)
   model.changed(piece)
   setStretched(null)
@@ -430,10 +451,12 @@ function copyPiece(change) {
   afterChange()
 }
 const duplicate = () =>
-  copyPiece(({ positions, index, mask }) => ({
+  copyPiece(({ positions, index, mask, fur, head }) => ({
     positions: positions.map((x, i) => (i % 3 === 0 ? x + 0.2 : x)),
     index: index.slice(),
     mask: mask.slice(),
+    fur: fur?.slice(),
+    head: head && { ...head, matrix: new THREE.Matrix4().makeTranslation(0.2, 0, 0).multiply(new THREE.Matrix4().fromArray(head.matrix)).toArray() },
   }))
 function mirrorPiece() {
   const { min, max } = bounds([model.selected.sculpt.data])
@@ -450,13 +473,83 @@ async function fuseAll() {
   if (!idle() || model.pieces.length < 2) return
   const mesh = await run('Fundindo as peças…', { job: 'fuse', meshes: model.pieces.map(shapeOf), vertices: detail() })
   if (!mesh) return
+  // Orelhas e outras peças coladas numa cabeça não impedem de virar máscara depois.
+  const heads = model.pieces.filter((p) => p.sculpt.head)
+  if (heads.length === 1) mesh.head = heads[0].sculpt.head
   model.replaceAll('Modelo 1', mesh)
   setStretched(null)
   afterChange()
   toast('Tudo virou uma peça só. Dá pra desfazer.')
 }
 
+// ---------- cabeças e máscaras prontas ----------
+const thumbs = import.meta.glob('./thumbs/*.webp', { eager: true, query: '?url', import: 'default' })
+const gallery = { kind: 'head', fur: true }
+function setGallery(change) {
+  Object.assign(gallery, change)
+  for (const b of document.querySelectorAll('[data-kind]')) b.setAttribute('aria-pressed', b.dataset.kind === gallery.kind)
+  $('heads-fur').setAttribute('aria-checked', gallery.fur)
+}
+for (const group of new Set(Object.values(HEADS).map((h) => h.group))) {
+  const section = document.createElement('section')
+  const title = document.createElement('h3')
+  title.textContent = group
+  const row = document.createElement('div')
+  for (const [id, h] of Object.entries(HEADS)) {
+    if (h.group !== group) continue
+    const b = document.createElement('button')
+    b.dataset.head = id
+    const image = new Image()
+    image.src = thumbs[`./thumbs/${id}.webp`]
+    image.alt = ''
+    b.append(image, h.name)
+    b.onclick = () => addHead(id)
+    row.append(b)
+  }
+  section.append(title, row)
+  $('heads-list').append(section)
+}
+async function addHead(id) {
+  if (!idle()) return
+  $('heads').close()
+  const mask = gallery.kind === 'mask'
+  const mesh = await run(mask ? 'Criando a máscara…' : 'Criando a cabeça…', { job: 'head', id, fur: gallery.fur, mask })
+  if (!mesh) return
+  const name = `${HEADS[id].group} ${HEADS[id].name.toLowerCase()}`
+  const untouched = model.pieces.length === 1 && model.pieces[0].name === 'Bola 1' && !model.undoStack.length
+  if (untouched) model.replaceAll(name, mesh)
+  else {
+    // Ao lado do que já existe, sem sobrepor.
+    const shift = bounds(model.meshes).max[0] - bounds([mesh]).min[0] + 0.2
+    for (let i = 0; i < mesh.positions.length; i += 3) mesh.positions[i] += shift
+    mesh.head.matrix[12] += shift
+    model.add(name, mesh)
+  }
+  if (gallery.fur) setFurVisible(true)
+  afterChange()
+  frame()
+}
+async function wear() {
+  const piece = model.selected
+  if (!idle() || !piece.sculpt.head || piece.sculpt.head.worn) return
+  const mesh = await run('Transformando em máscara…', { job: 'wearable', mesh: shapeOf(piece) })
+  if (!mesh) return
+  piece.sculpt.replace(mesh)
+  model.changed(piece)
+  setStretched(null)
+  afterChange()
+  toast('Virou máscara: oca, aberta atrás e com furos nos olhos. Dá pra desfazer.')
+}
+
 // ---------- exportar pra impressora ----------
+/** Altura em mm pra máscara servir num rosto, ou null se não há máscara. */
+function wearHeight() {
+  const head = model.pieces.find((p) => p.sculpt.head?.worn)?.sculpt.head
+  if (!head) return null
+  const { min, max } = bounds(model.meshes)
+  const scale = Math.cbrt(Math.abs(new THREE.Matrix4().fromArray(head.matrix).determinant()))
+  return Math.round(((max[1] - min[1]) * MM) / scale)
+}
 let printed = null // STL pronto, esperando confirmação
 function showPrint() {
   printed = null
@@ -473,6 +566,9 @@ function showPrint() {
 }
 function openPrint() {
   if (!idle()) return
+  const height = wearHeight()
+  $('wear-size').hidden = !height
+  if (height) $('height').value = height
   showPrint()
   $('print').showModal()
 }
@@ -504,7 +600,6 @@ async function print() {
 }
 function setBusy(text) {
   busy = !!text
-  gizmo.enabled = !busy
   document.body.toggleAttribute('data-busy', busy)
   $('busy').textContent = text ?? ''
 }
@@ -519,7 +614,7 @@ async function save() {
   if (!desktop || !idle()) return false
   setBusy('Salvando…')
   try {
-    const bytes = await packProject({ color: clay, pieces: model.pieces.map(({ name, sculpt }) => ({ name, mesh: sculpt.data })) })
+    const bytes = await packProject({ color: clay, fur: furSettings, pieces: model.pieces.map(({ name, sculpt }) => ({ name, mesh: sculpt.data })) })
     const name = await desktop.save(bytes)
     if (!name) return false
     setUnsaved(false)
@@ -545,12 +640,13 @@ async function open() {
   try {
     const file = await desktop.open()
     if (!file) return
-    const { pieces, color } = await unpackProject(file.bytes)
+    const { pieces, color, fur } = await unpackProject(file.bytes)
     await desktop.accept()
     if (isColor(color)) {
       setClay(color)
-      showColor(color)
     }
+    for (const key of FUR_SLIDERS) if (Number.isFinite(fur?.[key])) setFur(key, fur[key])
+    setFurVisible(fur?.visible !== false)
     show(pieces)
     toast(`${file.name} aberto`)
   } catch (error) {
@@ -573,23 +669,24 @@ desktop?.onSaveAndClose(async () => {
 })
 
 // ---------- interface ----------
+let lastBrush = 'pull' // pra onde a tecla G volta
 function setBrush(brush) {
   if (state.mode === 'simple' && !SIMPLE.includes(brush)) return
   state.brush = brush
   for (const b of document.querySelectorAll('[data-brush]')) b.setAttribute('aria-pressed', b.dataset.brush === brush)
   showHint()
   $('mask-tools').hidden = brush !== 'mask'
-  $('place-tools').hidden = brush !== 'place'
-  $('strength').disabled = brush === 'grab' || brush === 'place'
-  $('size').disabled = brush === 'place'
+  for (const name of ['place', 'paint', 'fur']) $(`${name}-tools`).hidden = brush !== name
+  if (brush !== 'place') lastBrush = brush
+  $('strength').disabled = brush === 'grab'
+  $('settings').hidden = brush === 'place'
   attachGizmo()
 }
 function showHint() {
   const needed = stretched === model.selected
   $('remesh').toggleAttribute('data-hint', needed)
-  $('hint').textContent = needed
-    ? 'A forma esticou bastante. Toque em "Refazer malha" pra recuperar o detalhe.'
-    : HINTS[state.brush]
+  $('hint').hidden = !needed
+  $('hint').textContent = 'A forma esticou bastante. Toque em "Refazer malha" pra recuperar o detalhe.'
 }
 function setStretched(piece) {
   stretched = piece
@@ -660,7 +757,9 @@ function refreshPieces() {
     ),
   )
   const alone = model.pieces.length < 2
-  $('fuse').disabled = alone
+  $('fuse').hidden = alone
+  const { head } = model.selected.sculpt
+  $('wear').hidden = !head || head.worn
   $('piece-remove').disabled = alone
 }
 function setMode(mode) {
@@ -671,11 +770,37 @@ function setMode(mode) {
   for (const b of document.querySelectorAll('[data-set-mode]')) b.setAttribute('aria-pressed', b.dataset.setMode === mode)
   setBrush(mode === 'simple' && !SIMPLE.includes(state.brush) ? 'pull' : state.brush)
 }
-function setSlider(key, value) {
-  const input = $(key)
+/** Tira ou põe o valor num controle e pinta a parte cheia. Devolve o número já dentro dos limites. */
+function fill(input, value) {
   input.value = value
-  state[key] = Number(input.value)
   input.style.setProperty('--fill', `${((input.value - input.min) / (input.max - input.min)) * 100}%`)
+  return Number(input.value)
+}
+function setSlider(key, value) {
+  state[key] = fill($(key), value)
+}
+const FUR_SLIDERS = ['length', 'volume', 'curl']
+function setFur(key, value) {
+  furSettings[key] = fill($(`fur-${key}`), value)
+}
+function setFurVisible(on) {
+  furSettings.visible = on
+  $('fur-visible').setAttribute('aria-checked', on)
+}
+/** Escolhe o que Pintar e Pelo fazem. */
+function setTool(tool) {
+  state[['paint', 'unpaint'].includes(tool) ? 'paint' : 'fur'] = tool
+  for (const b of document.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', [state.paint, state.fur].includes(b.dataset.tool))
+}
+/** Pinta ou cobre de pelo a peça escolhida inteira. */
+function coatAll(fn) {
+  if (!idle() || !model.selected.sculpt.changeFur(fn)?.changed) return
+  model.changed(model.selected)
+  afterChange()
+}
+function setInk(color) {
+  state.ink = color
+  for (const dot of document.querySelectorAll('[data-ink] .dot')) dot.style.background = color
 }
 function setSymmetry(on) {
   state.symmetry = on
@@ -797,7 +922,7 @@ function toast(text) {
 }
 
 // ---------- menus de cor e câmera ----------
-const MENUS = { 'color-open': 'color-menu', 'camera-open': 'camera-menu' }
+const MENUS = { 'file-open': 'file-menu', 'camera-open': 'camera-menu', 'add-open': 'add-menu', 'fur-open': 'fur-menu' }
 function toggleMenu(button, open) {
   $(MENUS[button]).hidden = !open
   $(button).setAttribute('aria-expanded', open)
@@ -809,27 +934,51 @@ for (const [button, menu] of Object.entries(MENUS)) {
   }, true)
 }
 
+for (const menu of ['file-menu', 'add-menu'])
+  $(menu).addEventListener('click', () => toggleMenu(Object.keys(MENUS).find((b) => MENUS[b] === menu), false))
+
 function setClay(color) {
   clay = color
-  localStorage.setItem('clay', color)
   syncScene()
   $('clay-dot').style.background = color
   // Em massinha clara, o círculo do pincel precisa ser escuro pra aparecer.
   const { l } = new THREE.Color(color).getHSL({}, THREE.SRGBColorSpace)
   ring.material.color.set(l > 0.8 ? '#6b3f27' : '#ffd9bd')
+}
+// O mesmo menu serve pra massinha e pra tinta dos pincéis Pintar e Pelo.
+const COLOR_TARGETS = {
+  clay: { title: 'Cor da massinha', get: () => clay, set: (color) => { setClay(color); localStorage.setItem('clay-color', color); setUnsaved(true) } },
+  ink: { title: 'Cor do pincel', get: () => state.ink, set: setInk },
+}
+let colorTarget = COLOR_TARGETS.clay
+function pickColor(color) {
+  colorTarget.set(color)
   for (const b of document.querySelectorAll('[data-clay]')) b.setAttribute('aria-pressed', b.dataset.clay === color)
 }
-const showColor = createColorPicker($('color-triangle'), (color) => {
-  setClay(color)
-  setUnsaved(true)
-})
-$('color-open').addEventListener('click', () => showColor(clay))
+const showColor = createColorPicker($('color-triangle'), pickColor)
+function openColor(button, target) {
+  const menu = $('color-menu')
+  if (!menu.hidden && colorTarget === target) return (menu.hidden = true)
+  colorTarget = target
+  $('color-title').textContent = target.title
+  for (const b of document.querySelectorAll('[data-clay]')) b.setAttribute('aria-pressed', b.dataset.clay === target.get())
+  showColor(target.get())
+  menu.hidden = false
+  const a = button.getBoundingClientRect()
+  const below = a.bottom + 12 + menu.offsetHeight < innerHeight
+  menu.style.left = `${THREE.MathUtils.clamp(a.left, 12, innerWidth - menu.offsetWidth - 12)}px`
+  menu.style.top = `${below ? a.bottom + 12 : Math.max(12, a.top - menu.offsetHeight - 12)}px`
+}
+$('color-open').onclick = (e) => openColor(e.currentTarget, COLOR_TARGETS.clay)
+for (const b of document.querySelectorAll('[data-ink]')) b.onclick = () => openColor(b, COLOR_TARGETS.ink)
+addEventListener('pointerdown', (e) => {
+  if (!$('color-menu').contains(e.target) && !e.target.closest?.('#color-open, [data-ink]')) $('color-menu').hidden = true
+}, true)
 for (const b of document.querySelectorAll('[data-clay]')) {
   b.style.background = b.dataset.clay
   b.onclick = () => {
-    setClay(b.dataset.clay)
-    showColor(clay)
-    setUnsaved(true)
+    pickColor(b.dataset.clay)
+    showColor(b.dataset.clay)
   }
 }
 
@@ -858,7 +1007,7 @@ function showPopup(anchor, title, text, brush, animate) {
   if (example) {
     // Mesma proporção do pincel na bola inicial, vista na distância normal.
     const radius = state.size * 0.0043
-    preview.start({ brush, radius, strength: dabStrength(brush, 0.6) }, animate)
+    preview.start({ brush, radius, strength: dabStrength(brush, 0.6), color: inkNumbers() }, animate)
   } else preview.stop()
   const popup = $('popup')
   const a = anchor.getBoundingClientRect()
@@ -890,7 +1039,7 @@ function explainBrush(button) {
   showPopup(button, title, text[0].toUpperCase() + text.slice(1), button.dataset.brush, true)
 }
 function explainSlider(key) {
-  const brush = state.brush === 'mask' && state.maskErase ? 'unmask' : state.brush
+  const brush = activeBrush()
   const [title, text] = key === 'size'
     ? [`Tamanho: ${state.size}`, 'O círculo no modelo mostra o tamanho real.']
     : [`Força: ${state.strength}%`, 'Na caneta, apertar mais aumenta a força.']
@@ -926,7 +1075,34 @@ $('mask-paint').onclick = () => setMaskErase(false)
 $('mask-erase').onclick = () => setMaskErase(true)
 $('mask-invert').onclick = () => changeMask((x) => 1 - x)
 $('mask-clear').onclick = () => changeMask(() => 0)
-for (const b of document.querySelectorAll('[data-gizmo]')) b.onclick = () => setGizmoMode(b.dataset.gizmo)
+for (const b of document.querySelectorAll('[data-tool]')) b.onclick = () => setTool(b.dataset.tool)
+$('paint-all').onclick = () => {
+  const color = inkNumbers()
+  coatAll((fur, o) => {
+    fur.set(color, o + 4)
+    fur[o + 7] = 1
+  })
+}
+$('fur-all').onclick = () => {
+  const color = inkNumbers()
+  coatAll((fur, o) => {
+    // Onde já há pintura, o pelo nasce da cor dela.
+    if (fur[o + 7] < 0.05) {
+      fur.set(color, o + 4)
+      fur[o + 7] = 1
+    }
+    fur[o] = Math.max(fur[o], 0.8)
+  })
+}
+for (const key of FUR_SLIDERS) $(`fur-${key}`).oninput = (e) => { setFur(key, e.target.value); setUnsaved(true) }
+$('fur-visible').onclick = () => { setFurVisible(!furSettings.visible); setUnsaved(true) }
+$('heads-open').onclick = () => idle() && $('heads').showModal()
+$('heads-close').onclick = () => $('heads').close()
+$('heads-fur').onclick = () => setGallery({ fur: !gallery.fur })
+for (const b of document.querySelectorAll('[data-kind]')) b.onclick = () => setGallery({ kind: b.dataset.kind })
+$('wear').onclick = wear
+$('wear-size').onclick = () => { $('height').value = wearHeight(); showPrint() }
+$('help-open').onclick = () => idle() && $('help').showModal()
 for (const b of document.querySelectorAll('[data-shape]')) b.onclick = () => addShape(b.dataset.shape)
 $('piece-copy').onclick = duplicate
 $('piece-mirror').onclick = mirrorPiece
@@ -944,7 +1120,7 @@ if (!desktop) $('open').hidden = $('save').hidden = $('export').hidden = true
 
 addEventListener('keydown', (e) => {
   // No Mac, Cmd+H esconde o app; por isso só vale o Ctrl.
-  if (e.ctrlKey && e.code === 'KeyH' && !$('print').open) {
+  if (e.ctrlKey && e.code === 'KeyH' && !$('print').open && !$('heads').open) {
     e.preventDefault()
     if (e.repeat) return
     if ($('help').open) $('help').close()
@@ -952,6 +1128,7 @@ addEventListener('keydown', (e) => {
     return
   }
   if (document.querySelector('dialog[open]')) return
+  if (e.key === 'Escape') $('color-menu').hidden = true
   if (e.key === 'Escape') for (const button of Object.keys(MENUS)) toggleMenu(button, false)
   const key = e.key.toLowerCase()
   if (e.key === 'Alt') e.preventDefault()
@@ -965,7 +1142,8 @@ addEventListener('keydown', (e) => {
   }
   if (e.target.matches('select')) return
   const brush = Object.keys(HINTS)[Number(key) - 1]
-  if (brush && !stroke) setBrush(brush)
+  if (brush && idle()) setBrush(brush)
+  if (key === 'g' && !e.repeat && idle()) setBrush(state.brush === 'place' ? lastBrush : 'place')
   if (key === 'delete' && state.brush === 'place') removePiece()
   if (key === '[') { setSlider('size', state.size - 8); explainSlider('size') }
   if (key === ']') { setSlider('size', state.size + 8); explainSlider('size') }
@@ -977,8 +1155,8 @@ function readPen(e) {
 }
 function showPen() {
   if (pen === null) return
-  $('pen').dataset.found = 'true'
-  $('pen-text').textContent = `Caneta: pressão ${Math.round(pen * 100)}%`
+  $('pen').hidden = false
+  $('pen-text').textContent = `Pressão ${Math.round(pen * 100)}%`
   $('pen-bar').style.transform = `scaleX(${pen})`
 }
 
@@ -987,7 +1165,12 @@ setSlider('size', state.size)
 setSlider('strength', state.strength)
 setSymmetry(true)
 setMaskErase(false)
-setGizmoMode('translate')
+setTool('paint')
+setTool('fur')
+setInk(state.ink)
+for (const key of FUR_SLIDERS) setFur(key, furSettings[key])
+setFurVisible(true)
+setGallery({})
 refresh()
 
 // ---------- desenho na tela ----------
@@ -1002,10 +1185,11 @@ const FORWARD = new THREE.Vector3(0, 0, 1)
 function updateRing() {
   const r = canvas.getBoundingClientRect()
   const place = sizing ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : hover
+  const onHandle = gizmo.dragging || (state.brush === 'place' && hover && gizmo.hover(hover.x, hover.y))
   const hidden = drag || stroke?.grab || state.brush === 'place'
   const hit = place && !hidden && pick(place.x, place.y)
   ring.visible = !!hit
-  canvas.style.cursor = hit ? 'none' : drag || stroke?.grab ? 'grabbing' : 'grab'
+  canvas.style.cursor = hit ? 'none' : onHandle ? 'pointer' : drag || stroke?.grab ? 'grabbing' : 'grab'
   if (!hit) return
   ring.position.copy(hit.point)
   ring.quaternion.setFromUnitVectors(FORWARD, hit.face.normal)
@@ -1021,7 +1205,11 @@ renderer.setAnimationLoop((time) => {
   view.update(seconds)
   showSides(camera)
   preview.tick()
-  for (const piece of model.pieces) piece.sculpt.flush()
+  for (const piece of model.pieces) {
+    piece.sculpt.flush()
+    furs.get(piece).update(piece === model.selected ? 1 : 0.5, clay)
+  }
+  gizmo.update()
   updateRing()
   showPen()
   renderer.render(scene, camera)

@@ -86,8 +86,8 @@ function distance2(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) {
   return x * x + y * y + z * z
 }
 
-/** targetVertices: quantos pontos a malha nova deve ter, mais ou menos. */
-export function remesh({ positions: p, index, mask }, targetVertices) {
+/** Distância até o modelo numa grade: negativa dentro, positiva fora, certa só perto da superfície. */
+export function signedField({ positions: p, index }, targetVertices, largestCell = Infinity) {
   // ---------- tamanho da grade ----------
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < p.length; i++) {
@@ -104,7 +104,8 @@ export function remesh({ positions: p, index, mask }, targetVertices) {
   }
   const reachX = Math.max(-min[0], max[0])
   const box = Math.max(1e-9, 2 * reachX * (max[1] - min[1]) * (max[2] - min[2]))
-  const h = Math.max(Math.sqrt((1.5 * area) / targetVertices), Math.cbrt(box / MAX_GRID_POINTS))
+  const wanted = Math.min(largestCell, Math.sqrt((1.5 * area) / targetVertices))
+  const h = Math.max(wanted, Math.cbrt(box / MAX_GRID_POINTS))
 
   // Em x a grade é espelhada no zero, pra malha nova continuar simétrica.
   const half = Math.ceil(reachX / h) + 3
@@ -176,9 +177,12 @@ export function remesh({ positions: p, index, mask }, targetVertices) {
         if (winding > 0) field[o + i] = -Math.max(field[o + i], 1e-7)
       }
     }
+  return { field, nx, ny, nz, ox, oy, oz, h }
+}
 
-  for (let i = 0; i < field.length; i++) field[i] = field[i] - SHELL * h || 1e-7
-
+/** Superfície fechada onde o campo passa de negativo pra positivo. */
+export function extract({ field, nx, ny, nz, ox, oy, oz, h }) {
+  const row = nx, slab = nx * ny
   // ---------- nova superfície ----------
   const STEP = [1, row, slab]
   const cornerStep = Array.from({ length: 8 }, (_, c) => (c & 1) + ((c >> 1) & 1) * row + ((c >> 2) & 1) * slab)
@@ -236,54 +240,85 @@ export function remesh({ positions: p, index, mask }, targetVertices) {
           else faces.push(a, b, d, b, c, d)
         }
       }
-  const newIndex = new Uint32Array(faces)
+  return { positions, index: new Uint32Array(faces) }
+}
 
-  // ---------- encosta no original ----------
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(p, 3))
-  geometry.setIndex(new BufferAttribute(index.slice(), 1))
-  const bvh = new MeshBVH(geometry)
-  const source = geometry.index.array
-  const count = positions.length / 3
-  const newMask = new Float32Array(count)
-  const point = new Vector3()
-  const hit = { point: new Vector3(), distance: 0, faceIndex: 0 }
+
+/** Aproxima cada ponto da média dos vizinhos (amount negativo afasta). */
+export function relaxer(positions, index) {
   const sum = new Float32Array(positions.length)
-  const links = new Uint16Array(count)
-  /** Média dos vizinhos de cada ponto. */
-  const average = () => {
+  const links = new Uint16Array(positions.length / 3)
+  return (amount) => {
     sum.fill(0)
     links.fill(0)
-    for (let t = 0; t < newIndex.length; t += 3)
+    for (let t = 0; t < index.length; t += 3)
       for (let e = 0; e < 3; e++) {
-        const a = newIndex[t + e] * 3, b = newIndex[t + ((e + 1) % 3)] * 3
+        const a = index[t + e] * 3, b = index[t + ((e + 1) % 3)] * 3
         sum[a] += positions[b]
         sum[a + 1] += positions[b + 1]
         sum[a + 2] += positions[b + 2]
         links[a / 3]++
       }
-    for (let i = 0; i < sum.length; i++) sum[i] /= links[(i / 3) | 0]
+    for (let i = 0; i < sum.length; i++) positions[i] += (sum[i] / links[(i / 3) | 0] - positions[i]) * amount
   }
-  const relax = (amount) => {
-    average()
-    for (let i = 0; i < sum.length; i++) positions[i] += (sum[i] - positions[i]) * amount
-  }
-  const PASSES = 2
-  for (let pass = 1; pass <= PASSES; pass++) {
-    relax(0.5)
-    for (let v = 0; v < count; v++) {
-      bvh.closestPointToPoint(point.fromArray(positions, v * 3), hit)
-      hit.point.toArray(positions, v * 3)
-      if (mask && pass === PASSES) {
-        const f = hit.faceIndex * 3
-        newMask[v] = (mask[source[f]] + mask[source[f + 1]] + mask[source[f + 2]]) / 3
-      }
-    }
-  }
-  // Tira o serrilhado das bordas finas. O passo negativo devolve o volume (Taubin).
-  for (let i = 0; i < 6; i++) {
+}
+
+/** Alisa o serrilhado sem encolher (Taubin). */
+export function polish(positions, index, times) {
+  const relax = relaxer(positions, index)
+  for (let i = 0; i < times; i++) {
     relax(0.5)
     relax(-0.53)
   }
-  return { positions, index: newIndex, mask: newMask }
+}
+
+export const FUR = 8 // por ponto: quantidade de pelo, direção (x, y, z), cor (r, g, b) e quanto a cor cobre
+
+/** Procura o ponto mais perto no modelo original e copia de lá a máscara e o pelo. */
+export function follower({ positions, index, mask, fur }) {
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(positions, 3))
+  geometry.setIndex(new BufferAttribute(index.slice(), 1))
+  const bvh = new MeshBVH(geometry)
+  const source = geometry.index.array
+  const point = new Vector3()
+  const hit = { point: new Vector3(), distance: 0, faceIndex: 0 }
+  return {
+    snap(target, v) {
+      bvh.closestPointToPoint(point.fromArray(target, v * 3), hit)
+      return hit
+    },
+    /** Copia pro ponto v o que está na última face achada. */
+    copy(out, v) {
+      const f = hit.faceIndex * 3
+      if (mask) out.mask[v] = (mask[source[f]] + mask[source[f + 1]] + mask[source[f + 2]]) / 3
+      if (fur)
+        for (let k = 0; k < FUR; k++)
+          out.fur[v * FUR + k] = (fur[source[f] * FUR + k] + fur[source[f + 1] * FUR + k] + fur[source[f + 2] * FUR + k]) / 3
+    },
+  }
+}
+
+/** targetVertices: quantos pontos a malha nova deve ter, mais ou menos. */
+export function remesh(mesh, targetVertices) {
+  const grid = signedField(mesh, targetVertices)
+  const { field, h } = grid
+  for (let i = 0; i < field.length; i++) field[i] = field[i] - SHELL * h || 1e-7
+  const { positions, index } = extract(grid)
+  const count = positions.length / 3
+  const out = { positions, index, mask: new Float32Array(count) }
+  if (mesh.fur) out.fur = new Float32Array(count * FUR)
+
+  // Encosta no original.
+  const original = follower(mesh)
+  const relax = relaxer(positions, index)
+  for (let pass = 0; pass < 2; pass++) {
+    relax(0.5)
+    for (let v = 0; v < count; v++) {
+      original.snap(positions, v).point.toArray(positions, v * 3)
+      if (pass === 1) original.copy(out, v)
+    }
+  }
+  polish(positions, index, 6)
+  return out
 }
