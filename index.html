@@ -13,6 +13,7 @@
         <button id="new">Novo</button>
         <button id="open" title="Ctrl+O">Abrir</button>
         <button id="save" title="Ctrl+S">Salvar</button>
+        <button id="export">Exportar</button>
       </div>
       <div class="panel">
         <button id="undo" title="Ctrl+Z">Desfazer</button>
@@ -32,6 +33,19 @@
         <span id="pen-text">Nenhuma caneta detectada ainda</span>
         <div class="track"><div id="pen-bar"></div></div>
       </div>
+      <section class="panel pieces" aria-label="Peças">
+        <h2>Peças</h2>
+        <div id="piece-list"></div>
+        <h2>Adicionar</h2>
+        <div class="shapes">
+          <button data-shape="ball">Bola</button>
+          <button data-shape="capsule">Cápsula</button>
+          <button data-shape="cone">Cone</button>
+          <button data-shape="cylinder">Cilindro</button>
+          <button data-shape="cube">Cubo</button>
+        </div>
+        <button id="fuse" title="Junta todas as peças numa só">Fundir tudo</button>
+      </section>
     </div>
 
     <div class="side">
@@ -76,6 +90,10 @@
         <svg viewBox="0 0 32 32"><path d="M16 3c4 3 7 4 11 4 0 11-3 18-11 22C8 25 5 18 5 7c4 0 7-1 11-4z" /></svg>
         Máscara
       </button>
+      <button data-brush="place">
+        <svg viewBox="0 0 32 32"><path d="M16 3v26M3 16h26M12 7l4-4 4 4M12 25l4 4 4-4M7 12l-4 4 4 4M25 12l4 4-4 4" /></svg>
+        Posicionar
+      </button>
       </nav>
     </div>
 
@@ -86,6 +104,15 @@
         <button id="mask-erase">Apagar</button>
         <button id="mask-invert">Inverter</button>
         <button id="mask-clear">Limpar tudo</button>
+      </div>
+      <div class="panel" id="place-tools" hidden>
+        <button data-gizmo="translate">Lugar</button>
+        <button data-gizmo="rotate">Rotação</button>
+        <button data-gizmo="scale">Tamanho</button>
+        <i class="divider"></i>
+        <button id="piece-copy">Duplicar</button>
+        <button id="piece-mirror" title="Cria uma cópia do outro lado">Espelhar</button>
+        <button id="piece-remove" title="Delete">Apagar</button>
       </div>
       <div class="panel settings">
         <label>Tamanho <input id="size" type="range" min="12" max="180" /></label>
@@ -101,6 +128,20 @@
         </div>
       </div>
     </div>
+
+    <dialog id="print" aria-labelledby="print-title">
+      <form id="print-form">
+        <h2 id="print-title">Exportar pra impressora 3D</h2>
+        <p>As peças são fundidas só no arquivo exportado. Seu projeto continua editável.</p>
+        <label>Altura do modelo <input id="height" type="number" min="5" max="1000" value="80" required /> mm</label>
+        <p id="print-size"></p>
+        <p id="print-warning" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" id="print-cancel">Cancelar</button>
+          <button id="print-go">Salvar STL</button>
+        </div>
+      </form>
+    </dialog>
 
     <div id="toast" role="status"></div>
     <div id="busy" role="status"></div>

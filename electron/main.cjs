@@ -21,6 +21,13 @@ async function confirmDiscard() {
   return ['save', 'discard', 'cancel'][response]
 }
 
+/** Grava ao lado e troca no fim: se faltar luz no meio, o arquivo antigo continua inteiro. */
+async function writeSafely(file, bytes) {
+  const temporary = `${file}.tmp`
+  await fs.writeFile(temporary, bytes)
+  await fs.rename(temporary, file)
+}
+
 ipcMain.handle('save', async (_, bytes) => {
   let file = currentFile
   if (!file) {
@@ -28,12 +35,20 @@ ipcMain.handle('save', async (_, bytes) => {
     if (result.canceled || !result.filePath) return null
     file = result.filePath
   }
-  // Grava ao lado e troca no fim: se faltar luz no meio, o arquivo antigo continua inteiro.
-  const temporary = `${file}.tmp`
-  await fs.writeFile(temporary, bytes)
-  await fs.rename(temporary, file)
+  await writeSafely(file, bytes)
   currentFile = file
   return path.basename(file)
+})
+ipcMain.handle('export-stl', async (_, bytes) => {
+  const name = currentFile ? path.basename(currentFile, '.escultura') : 'meu-modelo'
+  const folder = currentFile ? path.dirname(currentFile) : app.getPath('documents')
+  const result = await dialog.showSaveDialog(win, {
+    defaultPath: path.join(folder, `${name}.stl`),
+    filters: [{ name: 'Modelo pra impressão 3D', extensions: ['stl'] }],
+  })
+  if (result.canceled || !result.filePath) return null
+  await writeSafely(result.filePath, bytes)
+  return path.basename(result.filePath)
 })
 ipcMain.handle('open', async () => {
   const result = await dialog.showOpenDialog(win, { filters: FILTERS, properties: ['openFile'] })

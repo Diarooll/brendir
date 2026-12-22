@@ -1,12 +1,15 @@
 import '@fontsource-variable/nunito'
 import './style.css'
 import * as THREE from 'three'
+import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import { acceleratedRaycast } from 'three-mesh-bvh'
 import { FreeCamera } from './camera.js'
 import { createFloor } from './floor.js'
+import { Model } from './model.js'
 import { packProject, unpackProject } from './project.js'
-import RemeshWorker from './remesh.worker.js?worker&inline'
-import { buildSphere, oppositeOf, SculptMesh } from './sculpt.js'
+import { buildSphere, oppositeOf } from './sculpt.js'
+import { bounds, mirrorMesh, SHAPES } from './shapes.js'
+import HeavyWorker from './worker.js?worker&inline'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('stage')
@@ -30,21 +33,44 @@ light('#fff1e2', 2.0, -3, 3.5, 2)
 light('#b9c4dc', 1.3, 4, -0.5, 2.5)
 scene.add(new THREE.HemisphereLight('#d9dce6', '#6a625e', 1.0))
 
-const sculpt = new SculptMesh(buildSphere(7))
-const mesh = new THREE.Mesh(
-  sculpt.geometry,
-  new THREE.MeshStandardMaterial({ color: '#c9b8a8', roughness: 0.72, vertexColors: true }),
-)
-mesh.raycast = acceleratedRaycast
-mesh.frustumCulled = false
-scene.add(mesh)
+// ---------- peças ----------
+const newBall = () => {
+  const ball = buildSphere(7)
+  return [{ name: 'Bola 1', mesh: { ...ball, mask: new Float32Array(ball.positions.length / 3) } }]
+}
+let model = new Model(newBall())
+const visuals = new Map() // peça -> objeto na cena
+
+/** Deixa a cena igual à lista de peças. A peça escolhida fica mais clara. */
+function syncScene() {
+  for (const [piece, mesh] of visuals)
+    if (!model.pieces.includes(piece)) {
+      scene.remove(mesh)
+      mesh.material.dispose()
+      visuals.delete(piece)
+    }
+  for (const piece of model.pieces) {
+    let mesh = visuals.get(piece)
+    if (!mesh) {
+      mesh = new THREE.Mesh(piece.sculpt.geometry, new THREE.MeshStandardMaterial({ roughness: 0.72, vertexColors: true }))
+      mesh.raycast = acceleratedRaycast
+      mesh.frustumCulled = false
+      mesh.matrixAutoUpdate = false
+      mesh.userData.piece = piece
+      visuals.set(piece, mesh)
+      scene.add(mesh)
+    }
+    mesh.material.color.set(piece === model.selected ? '#c9b8a8' : '#94897f')
+  }
+}
+syncScene()
 
 const floor = createFloor()
 scene.add(floor)
 let floorHeight = 0
 function measureFloor() {
-  const box = sculpt.bvh.getBoundingBox(new THREE.Box3())
-  floorHeight = box.min.y - 0.002
+  const box = new THREE.Box3()
+  floorHeight = Math.min(...model.pieces.map((p) => p.sculpt.bvh.getBoundingBox(box).min.y)) - 0.002
 }
 measureFloor()
 floor.position.y = floorHeight
@@ -73,16 +99,17 @@ const HINTS = {
   crease: 'Vincar: risca uma linha funda. Bom pra boca, pálpebra e dedos.',
   flatten: 'Achatar: deixa a área plana.',
   mask: 'Máscara: pinte o que você quer proteger dos outros pincéis.',
+  place: 'Posicionar: toque numa peça e arraste as setas.',
 }
-const SIMPLE = ['pull', 'push', 'smooth', 'grab', 'inflate']
+const SIMPLE = ['pull', 'push', 'smooth', 'grab', 'inflate', 'place']
 const DETAIL = { low: 50000, medium: 150000, high: 350000 }
 const state = { brush: 'pull', size: 60, strength: 50, symmetry: true, mode: 'simple', detail: 'medium', maskErase: false }
-let stroke = null // { id, brush, x, y, pressure, grab? }
+let stroke = null // { id, piece, brush, x, y, pressure, grab? }
 let hover = null
 let pen = null
 let busy = false
 let unsaved = false
-let stretched = false // a malha precisa ser refeita
+let stretched = null // peça que precisa ter a malha refeita
 
 // ---------- escultura ----------
 const raycaster = new THREE.Raycaster()
@@ -96,7 +123,8 @@ function aim(x, y) {
 }
 function pick(x, y) {
   aim(x, y)
-  return raycaster.intersectObject(mesh)[0] ?? null
+  // Durante um traço só vale a peça onde ele começou.
+  return raycaster.intersectObjects(stroke ? [visuals.get(stroke.piece)] : [...visuals.values()])[0] ?? null
 }
 const depthOf = (point) => -point.clone().applyMatrix4(camera.matrixWorldInverse).z
 /** Tamanho do pincel na tela (px) convertido pro tamanho no modelo. */
@@ -116,7 +144,7 @@ function dabAt(x, y, pressure) {
   if (!hit) return
   const force = (state.strength / 50) * Math.pow(pressure, 1.4)
   const limited = ['smooth', 'mask', 'unmask'].includes(stroke.brush)
-  sculpt.dab(stroke.brush, target(hit), limited ? Math.min(1, force * 2.2) : force * 1.6)
+  stroke.piece.sculpt.dab(stroke.brush, target(hit), limited ? Math.min(1, force * 2.2) : force * 1.6)
 }
 
 function brushFor(e) {
@@ -126,7 +154,10 @@ function brushFor(e) {
 }
 
 function startStroke(e, hit) {
-  stroke = { id: e.pointerId, brush: brushFor(e), x: e.clientX, y: e.clientY, pressure: pressureOf(e) }
+  const { piece } = hit.object.userData
+  select(piece)
+  const { sculpt } = piece
+  stroke = { id: e.pointerId, piece, brush: brushFor(e), x: e.clientX, y: e.clientY, pressure: pressureOf(e) }
   sculpt.beginStroke()
   if (stroke.brush === 'grab') {
     sculpt.beginGrab(target(hit))
@@ -153,20 +184,83 @@ function dragGrab(e) {
   aim(e.clientX, e.clientY)
   const { start, plane } = stroke.grab
   const point = raycaster.ray.intersectPlane(plane, new THREE.Vector3())
-  if (point) sculpt.moveGrab(point.sub(start))
+  if (point) stroke.piece.sculpt.moveGrab(point.sub(start))
 }
 
 function finishStroke() {
+  const { piece } = stroke
   stroke = null
-  const result = sculpt.endStroke()
-  if (result.changed) afterChange()
-  if (result.stretched) setStretched(true)
+  const result = piece.sculpt.endStroke()
+  if (result.changed) {
+    model.changed(piece)
+    afterChange()
+  }
+  if (result.stretched) setStretched(piece)
 }
 
 function afterChange() {
   setUnsaved(true)
+  refresh()
+}
+/** Atualiza tudo o que depende da lista de peças. */
+function refresh() {
+  syncScene()
   measureFloor()
   refreshHistory()
+  refreshPieces()
+  showHint()
+  attachGizmo()
+}
+/** Volta a câmera pra frente, mostrando o modelo inteiro. */
+function frame() {
+  const { min, max } = bounds(model.meshes)
+  const box = new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max))
+  view.reset(box.getCenter(new THREE.Vector3()), Math.max(...box.getSize(new THREE.Vector3()).toArray()) / 2)
+}
+function select(piece) {
+  if (piece === model.selected) return
+  model.selected = piece
+  refresh()
+}
+
+// ---------- posicionar peças ----------
+const gizmo = new TransformControls(camera, canvas)
+const handle = new THREE.Object3D() // fica no centro da peça escolhida
+const handleStart = new THREE.Matrix4()
+gizmo.setSize(1.1)
+gizmo.setColors('#e8907f', '#a5c78a', '#8fb0dc', '#ffd9bd')
+scene.add(handle, gizmo.getHelper())
+
+function attachGizmo() {
+  if (state.brush !== 'place') return gizmo.detach()
+  model.selected.sculpt.bvh.getBoundingBox(new THREE.Box3()).getCenter(handle.position)
+  handle.quaternion.identity()
+  handle.scale.setScalar(1)
+  handle.updateMatrixWorld()
+  handleStart.copy(handle.matrixWorld).invert()
+  gizmo.attach(handle)
+}
+gizmo.addEventListener('objectChange', () => {
+  // Não deixa a peça sumir nem virar do avesso.
+  handle.scale.clampScalar(0.08, 12)
+  handle.updateMatrixWorld()
+  const mesh = visuals.get(model.selected)
+  mesh.matrix.multiplyMatrices(handle.matrixWorld, handleStart)
+  mesh.matrixWorldNeedsUpdate = true
+})
+gizmo.addEventListener('mouseUp', () => {
+  const piece = model.selected
+  const mesh = visuals.get(piece)
+  if (mesh.matrix.equals(new THREE.Matrix4())) return
+  piece.sculpt.transform(mesh.matrix)
+  mesh.matrix.identity()
+  mesh.matrixWorldNeedsUpdate = true
+  model.changed(piece)
+  afterChange()
+})
+function setGizmoMode(mode) {
+  gizmo.setMode(mode)
+  for (const b of document.querySelectorAll('[data-gizmo]')) b.setAttribute('aria-pressed', b.dataset.gizmo === mode)
 }
 
 // ---------- toques: esculpir no modelo, mexer a câmera fora dele ----------
@@ -182,7 +276,7 @@ function moveCamera(e) {
 
 canvas.addEventListener('pointerdown', (e) => {
   readPen(e)
-  if (stroke || busy) return
+  if (stroke || busy || gizmo.dragging) return
   canvas.setPointerCapture(e.pointerId)
   if (e.pointerType === 'touch') {
     fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -191,7 +285,8 @@ canvas.addEventListener('pointerdown', (e) => {
   if (drag) return
   const sculpting = (e.button === 0 || e.button === 5) && !e.shiftKey && !e.ctrlKey && !e.metaKey
   const hit = sculpting && pick(e.clientX, e.clientY)
-  if (hit) startStroke(e, hit)
+  if (hit && state.brush === 'place') select(hit.object.userData.piece)
+  if (hit && state.brush !== 'place') startStroke(e, hit)
   else drag = { id: e.pointerId, action: e.button === 1 || e.shiftKey ? 'pan' : 'rotate', x: e.clientX, y: e.clientY }
 })
 
@@ -199,6 +294,7 @@ canvas.addEventListener('pointermove', (e) => {
   readPen(e)
   if (e.pointerType === 'touch') return moveFinger(e)
   hover = { x: e.clientX, y: e.clientY }
+  if (gizmo.dragging) return
   if (drag?.id === e.pointerId) return moveCamera(e)
   if (stroke?.id !== e.pointerId) return
   if (stroke.grab) return dragGrab(e)
@@ -210,7 +306,7 @@ canvas.addEventListener('pointermove', (e) => {
 // Um dedo gira; dois dedos movem e aproximam.
 function moveFinger(e) {
   const finger = fingers.get(e.pointerId)
-  if (!finger) return
+  if (!finger || gizmo.dragging) return
   const dx = e.clientX - finger.x, dy = e.clientY - finger.y
   const other = [...fingers].find(([id]) => id !== e.pointerId)?.[1]
   if (!other) view.rotate(dx, dy)
@@ -247,30 +343,140 @@ for (const button of document.querySelectorAll('[data-camera]')) {
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(type, release)
 }
 
-// ---------- refazer a malha ----------
-const worker = new RemeshWorker()
-function remesh() {
-  if (busy || stroke) return
-  setBusy('Refazendo a malha…')
-  const { positions, index, mask } = sculpt.data
-  const done = (data) => {
+// ---------- trabalho pesado ----------
+const worker = new HeavyWorker()
+/** Roda no segundo plano, com aviso na tela. Devolve null se der errado. */
+async function run(text, job) {
+  setBusy(text)
+  try {
+    return await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data.result))
+      worker.onerror = reject
+      worker.postMessage(job)
+    })
+  } catch (error) {
+    console.error(error)
+    toast('Não deu certo dessa vez. Seu modelo continua igual.')
+    return null
+  } finally {
     setBusy(null)
-    if (data?.mesh) {
-      sculpt.replace(data.mesh)
-      setStretched(false)
-      afterChange()
-      toast('Malha refeita. Pode continuar esculpindo.')
-    } else toast('Não deu pra refazer a malha. Seu modelo continua igual.')
   }
-  worker.onmessage = (e) => done(e.data)
-  worker.onerror = () => done(null)
-  worker.postMessage({
-    mesh: { positions, index, mask },
-    target: DETAIL[state.mode === 'simple' ? 'medium' : state.detail],
-  })
+}
+const detail = () => DETAIL[state.mode === 'simple' ? 'medium' : state.detail]
+const idle = () => !busy && !stroke && !gizmo.dragging
+
+async function remesh() {
+  if (!idle()) return
+  const piece = model.selected
+  const mesh = await run('Refazendo a malha…', { job: 'remesh', mesh: piece.sculpt.data, vertices: detail() })
+  if (!mesh) return
+  piece.sculpt.replace(mesh)
+  model.changed(piece)
+  setStretched(null)
+  afterChange()
+  toast('Malha refeita. Pode continuar esculpindo.')
+}
+/** A peça nova nasce na superfície, bem no meio da tela, pra ficar sempre à vista. */
+function birthplace() {
+  const r = canvas.getBoundingClientRect()
+  const place = pick(r.left + r.width / 2, r.top + r.height / 2)?.point ?? view.target.clone()
+  if (Math.abs(place.x) < 0.35) place.x = 0 // perto do meio, encaixa certinho no meio
+  return place
+}
+async function addShape(kind) {
+  if (!idle()) return
+  const mesh = await run('Criando a peça…', { job: 'shape', kind })
+  if (!mesh) return
+  const place = birthplace()
+  for (let i = 0; i < mesh.positions.length; i++) mesh.positions[i] += place.getComponent(i % 3)
+  model.add(SHAPES[kind], mesh)
+  afterChange()
+  setBrush('place')
+}
+/** "Bola 2" -> "Bola" */
+const baseName = (piece) => piece.name.replace(/ \d+$/, '')
+function copyPiece(change) {
+  if (!idle()) return
+  const { sculpt } = model.selected
+  model.add(baseName(model.selected), change(sculpt.data))
+  afterChange()
+}
+const duplicate = () =>
+  copyPiece(({ positions, index, mask }) => ({
+    positions: positions.map((x, i) => (i % 3 === 0 ? x + 0.2 : x)),
+    index: index.slice(),
+    mask: mask.slice(),
+  }))
+function mirrorPiece() {
+  const { min, max } = bounds([model.selected.sculpt.data])
+  if (Math.abs(min[0] + max[0]) < (max[0] - min[0]) * 0.1) {
+    toast('Essa peça está no meio. Leve pra um lado antes de espelhar.')
+    return
+  }
+  copyPiece(mirrorMesh)
+}
+function removePiece() {
+  if (idle() && model.remove(model.selected)) afterChange()
+}
+async function fuseAll() {
+  if (!idle() || model.pieces.length < 2) return
+  const mesh = await run('Fundindo as peças…', { job: 'fuse', meshes: model.meshes, vertices: detail() })
+  if (!mesh) return
+  model.replaceAll('Modelo 1', mesh)
+  setStretched(null)
+  afterChange()
+  toast('Tudo virou uma peça só. Dá pra desfazer.')
+}
+
+// ---------- exportar pra impressora ----------
+let printed = null // STL pronto, esperando confirmação
+function showPrint() {
+  printed = null
+  const { min, max } = bounds(model.meshes)
+  const height = Number($('height').value)
+  const valid = height >= 5 && height <= 1000
+  const mm = (k) => Math.round(((max[k] - min[k]) * height) / (max[1] - min[1]))
+  $('print-size').textContent = valid
+    ? `Vai sair com ${mm(0)} mm de largura, ${mm(1)} mm de altura e ${mm(2)} mm de profundidade.`
+    : 'Escolha uma altura entre 5 e 1000 mm.'
+  $('print-warning').hidden = true
+  $('print-go').disabled = !valid
+  $('print-go').textContent = 'Salvar STL'
+}
+function openPrint() {
+  if (!idle()) return
+  showPrint()
+  $('print').showModal()
+}
+async function print() {
+  if (busy) return
+  if (!printed) {
+    const result = await run('Preparando o STL…', { job: 'print', meshes: model.meshes, height: Number($('height').value) })
+    if (!result) return $('print').close()
+    printed = result.stl
+    const problems = []
+    if (result.parts > 1) problems.push(`O modelo tem ${result.parts} partes soltas. Encoste uma na outra pra sair tudo junto.`)
+    if (!result.closed) problems.push('A malha ficou com um buraco. Tente refazer a malha antes de exportar.')
+    if (problems.length) {
+      $('print-warning').textContent = problems.join(' ')
+      $('print-warning').hidden = false
+      $('print-go').textContent = 'Salvar mesmo assim'
+      return
+    }
+  }
+  try {
+    const name = await desktop.exportStl(printed)
+    if (!name) return
+    $('print').close()
+    toast(`${name} pronto. Agora é só abrir no programa da impressora.`)
+  } catch {
+    $('print').close()
+    toast('Não deu pra salvar. Tente outra pasta.')
+  }
 }
 function setBusy(text) {
   busy = !!text
+  gizmo.enabled = !busy
   document.body.toggleAttribute('data-busy', busy)
   $('busy').textContent = text ?? ''
 }
@@ -282,10 +488,10 @@ function setUnsaved(value) {
   desktop?.setUnsaved(value)
 }
 async function save() {
-  if (!desktop || busy || stroke) return false
+  if (!desktop || !idle()) return false
   setBusy('Salvando…')
   try {
-    const bytes = await packProject(sculpt.data)
+    const bytes = await packProject(model.pieces.map(({ name, sculpt }) => ({ name, mesh: sculpt.data })))
     const name = await desktop.save(bytes)
     if (!name) return false
     setUnsaved(false)
@@ -298,32 +504,32 @@ async function save() {
     setBusy(null)
   }
 }
-function show(model) {
-  sculpt.load(model)
-  setStretched(false)
-  measureFloor()
+function show(pieces) {
+  model = new Model(pieces)
+  stretched = null
+  if (state.brush === 'place') setBrush('pull')
+  refresh()
   floor.position.y = floorHeight
-  view.reset()
-  refreshHistory()
+  frame()
   setUnsaved(false)
 }
 async function open() {
-  if (!desktop || busy || stroke || !(await mayDiscard())) return
+  if (!desktop || !idle() || !(await mayDiscard())) return
   try {
     const file = await desktop.open()
     if (!file) return
-    const model = await unpackProject(file.bytes)
+    const pieces = await unpackProject(file.bytes)
     await desktop.accept()
-    show(model)
+    show(pieces)
     toast(`${file.name} aberto`)
   } catch (error) {
     toast(error.message.startsWith('Este') ? error.message : 'Não deu pra abrir esse arquivo.')
   }
 }
 async function create() {
-  if (busy || stroke || !(await mayDiscard())) return
+  if (!idle() || !(await mayDiscard())) return
   await desktop?.forget()
-  show(buildSphere(7))
+  show(newBall())
 }
 /** Pergunta antes de perder trabalho não salvo. */
 async function mayDiscard() {
@@ -342,17 +548,35 @@ function setBrush(brush) {
   for (const b of document.querySelectorAll('[data-brush]')) b.setAttribute('aria-pressed', b.dataset.brush === brush)
   showHint()
   $('mask-tools').hidden = brush !== 'mask'
-  $('strength').disabled = brush === 'grab'
+  $('place-tools').hidden = brush !== 'place'
+  $('strength').disabled = brush === 'grab' || brush === 'place'
+  $('size').disabled = brush === 'place'
+  attachGizmo()
 }
 function showHint() {
-  $('hint').textContent = stretched
+  const needed = stretched === model.selected
+  $('remesh').toggleAttribute('data-hint', needed)
+  $('hint').textContent = needed
     ? 'A forma esticou bastante. Toque em "Refazer malha" pra recuperar o detalhe.'
     : HINTS[state.brush]
 }
-function setStretched(value) {
-  stretched = value
-  $('remesh').toggleAttribute('data-hint', value)
+function setStretched(piece) {
+  stretched = piece
   showHint()
+}
+function refreshPieces() {
+  $('piece-list').replaceChildren(
+    ...model.pieces.map((piece) => {
+      const b = document.createElement('button')
+      b.textContent = piece.name
+      b.setAttribute('aria-pressed', piece === model.selected)
+      b.onclick = () => idle() && select(piece)
+      return b
+    }),
+  )
+  const alone = model.pieces.length < 2
+  $('fuse').disabled = alone
+  $('piece-remove').disabled = alone
 }
 function setMode(mode) {
   state.mode = mode
@@ -377,16 +601,18 @@ function setMaskErase(on) {
   $('mask-erase').setAttribute('aria-pressed', on)
 }
 function refreshHistory() {
-  $('undo').disabled = !sculpt.undoStack.length
-  $('redo').disabled = !sculpt.redoStack.length
+  $('undo').disabled = !model.undoStack.length
+  $('redo').disabled = !model.redoStack.length
 }
 function history(step) {
-  if (busy || !sculpt[step]()) return
-  setStretched(false)
+  if (!idle() || !model[step]()) return
+  stretched = null
   afterChange()
 }
 function changeMask(fn) {
-  if (!busy && sculpt.changeMask(fn)?.changed) afterChange()
+  if (!idle() || !model.selected.sculpt.changeMask(fn).changed) return
+  model.changed(model.selected)
+  afterChange()
 }
 let toastTimer
 function toast(text) {
@@ -404,19 +630,30 @@ $('undo').onclick = () => history('undo')
 $('redo').onclick = () => history('redo')
 $('zoom-in').onclick = () => view.zoom(0.82)
 $('zoom-out').onclick = () => view.zoom(1.22)
-$('center').onclick = () => view.reset()
+$('center').onclick = frame
 $('remesh').onclick = remesh
 $('detail').onchange = (e) => (state.detail = e.target.value)
 $('mask-paint').onclick = () => setMaskErase(false)
 $('mask-erase').onclick = () => setMaskErase(true)
 $('mask-invert').onclick = () => changeMask((x) => 1 - x)
 $('mask-clear').onclick = () => changeMask(() => 0)
+for (const b of document.querySelectorAll('[data-gizmo]')) b.onclick = () => setGizmoMode(b.dataset.gizmo)
+for (const b of document.querySelectorAll('[data-shape]')) b.onclick = () => addShape(b.dataset.shape)
+$('piece-copy').onclick = duplicate
+$('piece-mirror').onclick = mirrorPiece
+$('piece-remove').onclick = removePiece
+$('fuse').onclick = fuseAll
+$('export').onclick = openPrint
+$('height').oninput = showPrint
+$('print-cancel').onclick = () => $('print').close()
+$('print-form').onsubmit = (e) => { e.preventDefault(); print() }
 $('new').onclick = create
 $('open').onclick = open
 $('save').onclick = save
-if (!desktop) $('open').hidden = $('save').hidden = true
+if (!desktop) $('open').hidden = $('save').hidden = $('export').hidden = true
 
 addEventListener('keydown', (e) => {
+  if ($('print').open) return
   const key = e.key.toLowerCase()
   if (e.key === 'Alt') e.preventDefault()
   if (e.ctrlKey || e.metaKey) {
@@ -429,7 +666,8 @@ addEventListener('keydown', (e) => {
   }
   if (e.target.matches('select')) return
   const brush = Object.keys(HINTS)[Number(key) - 1]
-  if (brush) setBrush(brush)
+  if (brush && !stroke) setBrush(brush)
+  if (key === 'delete' && state.brush === 'place') removePiece()
   if (key === '[') setSlider('size', state.size - 8)
   if (key === ']') setSlider('size', state.size + 8)
 })
@@ -450,7 +688,8 @@ setSlider('size', state.size)
 setSlider('strength', state.strength)
 setSymmetry(true)
 setMaskErase(false)
-refreshHistory()
+setGizmoMode('translate')
+refresh()
 
 // ---------- desenho na tela ----------
 new ResizeObserver(() => {
@@ -462,7 +701,8 @@ new ResizeObserver(() => {
 
 const FORWARD = new THREE.Vector3(0, 0, 1)
 function updateRing() {
-  const hit = hover && !drag && !stroke?.grab && pick(hover.x, hover.y)
+  const placing = state.brush === 'place'
+  const hit = hover && !drag && !placing && !stroke?.grab && pick(hover.x, hover.y)
   ring.visible = !!hit
   canvas.style.cursor = hit ? 'none' : drag || stroke?.grab ? 'grabbing' : 'grab'
   if (!hit) return
@@ -472,7 +712,7 @@ function updateRing() {
 }
 
 renderer.setAnimationLoop(() => {
-  sculpt.flush()
+  for (const piece of model.pieces) piece.sculpt.flush()
   updateRing()
   showPen()
   floor.position.y += (floorHeight - floor.position.y) * 0.2

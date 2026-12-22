@@ -1,6 +1,6 @@
 {
   "name": "para-meu-amor",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Protótipo de escultura 3D com caneta",
   "author": "Diego",
@@ -11,7 +11,7 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "test": "node --test",
-    "dist:win": "vite build && electron-builder --win portable --x64 --publish never"
+    "dist:win": "vite build && electron-builder --win nsis --x64 --publish never"
   },
   "build": {
     "appId": "app.parameuamor.prototipo",
@@ -24,7 +24,11 @@
       "output": "release"
     },
     "win": {
-      "artifactName": "Prototipo-Escultura-3D-${version}.${ext}"
+      "target": "nsis"
+    },
+    "nsis": {
+      "artifactName": "Instalar-Escultura-3D-${version}.${ext}",
+      "createDesktopShortcut": "always"
     }
   },
   "devDependencies": {

@@ -1,0 +1,85 @@
+// O modelo é uma lista de peças. Aqui ficam a seleção e o histórico geral.
+import { SculptMesh } from './sculpt.js'
+
+const MAX_UNDO = 60
+
+export class Model {
+  constructor(pieces) {
+    this.undoStack = []
+    this.redoStack = []
+    this.pieces = pieces.map(({ name, mesh }) => ({ name, sculpt: new SculptMesh(mesh) }))
+    this.selected = this.pieces[0]
+  }
+
+  get meshes() {
+    return this.pieces.map((p) => p.sculpt.data)
+  }
+
+  /** Ex.: "Bola 2", se já existir uma "Bola 1". */
+  nextName(base) {
+    const used = new Set(this.pieces.map((p) => p.name))
+    let n = 1
+    while (used.has(`${base} ${n}`)) n++
+    return `${base} ${n}`
+  }
+
+  /** Avisar depois de mudar uma peça, pra entrar no histórico geral. */
+  changed(piece) {
+    this.#remember({ piece })
+  }
+
+  #setList(pieces, selected) {
+    this.#remember({ list: this.pieces, selected: this.selected })
+    this.pieces = pieces
+    this.selected = selected
+  }
+
+  add(base, mesh) {
+    const piece = { name: this.nextName(base), sculpt: new SculptMesh(mesh) }
+    this.#setList([...this.pieces, piece], piece)
+    return piece
+  }
+
+  remove(piece) {
+    if (this.pieces.length < 2) return false
+    const at = this.pieces.indexOf(piece)
+    const rest = this.pieces.filter((p) => p !== piece)
+    this.#setList(rest, rest[Math.max(0, at - 1)])
+    return true
+  }
+
+  /** Troca todas as peças por uma só. */
+  replaceAll(name, mesh) {
+    const piece = { name, sculpt: new SculptMesh(mesh) }
+    this.#setList([piece], piece)
+  }
+
+  #remember(entry) {
+    this.undoStack.push(entry)
+    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
+    this.redoStack.length = 0
+  }
+
+  undo() {
+    return this.#step(this.undoStack, this.redoStack, 'undo')
+  }
+
+  redo() {
+    return this.#step(this.redoStack, this.undoStack, 'redo')
+  }
+
+  #step(from, to, action) {
+    if (!from.length || this.pieces.some((p) => p.sculpt.stroke)) return false
+    const entry = from.pop()
+    if (entry.piece) {
+      entry.piece.sculpt[action]()
+      this.selected = entry.piece
+      to.push(entry)
+    } else {
+      to.push({ list: this.pieces, selected: this.selected })
+      this.pieces = entry.list
+      this.selected = entry.selected
+    }
+    return true
+  }
+}

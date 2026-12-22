@@ -11,10 +11,11 @@ export class FreeCamera {
     this.reset()
   }
 
-  reset() {
-    this.target.set(0, 0, 0)
+  /** Olha pro centro, de uma distância que cabe um modelo desse raio. */
+  reset(center = new Vector3(), radius = 1) {
+    this.target.copy(center)
     this.camera.up.set(0, 1, 0)
-    this.camera.position.set(1.1, 1.0, 5)
+    this.camera.position.set(1.1, 1.0, 5).setLength(MathUtils.clamp(radius * 5.2, 1.5, MAX)).add(center)
     this.camera.lookAt(this.target)
     this.camera.updateMatrixWorld()
   }

@@ -69,18 +69,18 @@ export class SculptMesh {
     this.#setMesh(mesh)
   }
 
-  /** Abre outro modelo e esquece o histórico. */
-  load(mesh) {
-    this.undoStack.length = 0
-    this.redoStack.length = 0
-    this.stroke = null
-    this.#setMesh(mesh)
-  }
-
   /** Troca a malha (ex.: depois de refazer), podendo desfazer. */
   replace(mesh) {
     this.#remember({ kind: 'mesh', mesh: this.data })
     this.#setMesh(mesh)
+  }
+
+  /** Move, gira ou escala a peça de vez, podendo desfazer. */
+  transform(matrix) {
+    const positions = this.positions.slice()
+    const point = new Vector3()
+    for (let i = 0; i < positions.length; i += 3) point.fromArray(positions, i).applyMatrix4(matrix).toArray(positions, i)
+    this.replace({ positions, index: this.index.slice(), mask: this.mask.slice() })
   }
 
   get data() {

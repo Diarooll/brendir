@@ -87,6 +87,27 @@ select { height: 44px; padding: 0 10px; border: 0; border-radius: 11px; backgrou
 #pen-bar { height: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left; }
 #pen[data-found] { color: var(--text); }
 
+.pieces { width: 212px; flex-direction: column; padding: 14px 10px 10px; }
+.pieces h2 { margin: 0 4px 4px; font-size: 13px; font-weight: 700; color: var(--muted); }
+#piece-list { display: grid; gap: 2px; max-height: max(92px, 100vh - 560px); margin-bottom: 10px; overflow-y: auto; }
+#piece-list button { min-height: 40px; text-align: left; }
+.shapes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+.shapes button, #fuse { padding: 0 8px; background: var(--raised); }
+.shapes button:hover, #fuse:hover:not(:disabled) { background: #4a4d55; }
+.divider { width: 1px; margin: 8px 6px; background: #55585f; }
+
+dialog { width: min(440px, 90vw); padding: 26px; border: 0; border-radius: 20px; background: var(--panel); color: var(--text); }
+dialog::backdrop { background: rgb(20 20 22 / 0.6); }
+dialog h2 { margin: 0 0 8px; font-size: 20px; }
+dialog p { margin: 0 0 18px; color: #c3c0bb; line-height: 1.45; }
+dialog label { margin-bottom: 14px; }
+#height { width: 96px; height: 44px; padding: 0 12px; border: 0; border-radius: 11px; background: var(--raised); color: inherit; font: inherit; }
+#print-warning { padding: 12px 14px; border-radius: 12px; background: #4b3a31; color: #ffd9bd; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }
+#print-go { background: var(--accent); color: var(--on-accent); }
+#print-go:hover:not(:disabled) { background: #f0b793; }
+#print-go:disabled { background: var(--raised); color: var(--muted); }
+
 #toast, #busy {
   position: fixed;
   left: 50%;
