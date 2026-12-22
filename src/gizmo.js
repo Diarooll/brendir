@@ -6,6 +6,7 @@ const REACH = 13 // a que distância (px) um toque ainda pega a alça
 const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]
 const COLORS = ['#dd6350', '#62a350', '#4f83d6']
 const ACCENT = '#e8965f', RIM = '#6d7078'
+const TURNING = '#ff1f8f' // giro em uso: aparece em massinha de qualquer cor
 const ARROW = 1.36, CUBE = 1.72, RIM_RADIUS = 1.16, CORNER = 1.24
 
 const paint = (color, flat, opacity = 1) =>
@@ -43,7 +44,7 @@ export class Gizmo {
     add('moveView', 'move', null, ACCENT, new THREE.Mesh(new THREE.SphereGeometry(0.095, 24, 16), paint(ACCENT)))
     add('sizeAll', 'size', null, ACCENT, new THREE.Mesh(new THREE.SphereGeometry(0.095, 24, 16).translate(CORNER, CORNER, 0), paint(ACCENT)))
     // Fatia que mostra o quanto já girou.
-    this.slice = new THREE.Mesh(new THREE.BufferGeometry(), paint(ACCENT, true, 0.35))
+    this.slice = new THREE.Mesh(new THREE.BufferGeometry(), paint(TURNING, true, 0.5))
     this.slice.renderOrder = 2
     this.slice.visible = false
     this.object.add(this.slice)
@@ -118,7 +119,7 @@ export class Gizmo {
       const active = this.drag ? this.drag.handle === h : this.hovered === h
       group.visible = h.usable && (!this.drag || active)
       for (const { material } of group.children) {
-        material.color.set(active ? '#ffc9a3' : h.color)
+        material.color.set(!active ? h.color : kind === 'turn' ? TURNING : '#ffc9a3')
         material.emissive?.copy(material.color)
       }
     }
@@ -166,7 +167,8 @@ export class Gizmo {
     const handle = this.#find(x, y)
     if (!handle) return false
     const d = (this.drag = { handle, x, y, moved: new THREE.Vector3(), turn: 0 })
-    const axis = handle.axis ?? this.toCamera.clone()
+    // O círculo de fora fica paralelo à tela; o giro e a fatia usam esse mesmo plano.
+    const axis = handle.axis ?? (handle.kind === 'turn' ? new THREE.Vector3(0, 0, 1).applyQuaternion(this.view.camera.quaternion) : this.toCamera.clone())
     d.axis = axis
     if (handle.kind === 'turn') {
       const facing = Math.abs(axis.dot(this.toCamera))
@@ -223,12 +225,21 @@ export class Gizmo {
       d.last = angle
       turn.setFromAxisAngle(d.axis, angle)
       this.#showSlice(d, angle)
-      this.#say(`${Math.round(THREE.MathUtils.radToDeg(angle))}°`, x, y)
+      this.#say(`${Math.round(THREE.MathUtils.radToDeg(angle))}°`, ...this.#beside(x, y))
     }
     const c = this.center
     return new THREE.Matrix4()
       .compose(c.clone().add(d.moved), turn, size)
       .multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z))
+  }
+
+  /** Ponto fora do círculo, na direção da caneta, pra etiqueta não cobrir a fatia. */
+  #beside(x, y) {
+    const [cx, cy] = this.#toScreen(this.center)
+    const l = Math.hypot(x - cx, y - cy) || 1
+    const far = Math.max(l, SIZE * RIM_RADIUS) + 34
+    // #say desloca a etiqueta: desconta isso e centraliza no ponto.
+    return [cx + ((x - cx) / l) * far - 18 - this.label.offsetWidth / 2, cy + ((y - cy) / l) * far + 34 - this.label.offsetHeight / 2]
   }
 
   #showSlice({ axis, from, handle }, angle) {

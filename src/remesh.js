@@ -135,6 +135,12 @@ export function signedField({ positions: p, index }, targetVertices, largestCell
     const ax = p[ia * 3], ay = p[ia * 3 + 1], az = p[ia * 3 + 2]
     const bx = p[ib * 3], by = p[ib * 3 + 1], bz = p[ib * 3 + 2]
     const cx = p[ic * 3], cy = p[ic * 3 + 1], cz = p[ic * 3 + 2]
+    // Num triângulo comprido e torto, quase toda a caixa em volta está longe dele: pula pela distância ao plano.
+    let ux = (by - ay) * (cz - az) - (bz - az) * (cy - ay), uy = (bz - az) * (cx - ax) - (bx - ax) * (cz - az), uz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    const ul = Math.hypot(ux, uy, uz) || 1
+    ux /= ul
+    uy /= ul
+    uz /= ul
     const x0 = Math.ceil((Math.min(ax, bx, cx) - ox) / h - REACH), x1 = Math.floor((Math.max(ax, bx, cx) - ox) / h + REACH)
     const y0 = Math.ceil((Math.min(ay, by, cy) - oy) / h - REACH), y1 = Math.floor((Math.max(ay, by, cy) - oy) / h + REACH)
     const z0 = Math.ceil((Math.min(az, bz, cz) - oz) / h - REACH), z1 = Math.floor((Math.max(az, bz, cz) - oz) / h + REACH)
@@ -143,7 +149,9 @@ export function signedField({ positions: p, index }, targetVertices, largestCell
       for (let j = y0; j <= y1; j++) {
         const y = oy + j * h
         const o = k * slab + j * row
+        const away = (ox - ax) * ux + (y - ay) * uy + (z - az) * uz
         for (let i = x0; i <= x1; i++) {
+          if (Math.abs(away + i * h * ux) > REACH * h) continue
           const d = distance2(ox + i * h, y, z, ax, ay, az, bx, by, bz, cx, cy, cz)
           if (d < field[o + i]) field[o + i] = d
         }
@@ -189,13 +197,19 @@ export function extract({ field, nx, ny, nz, ox, oy, oz, h }) {
   const cellVertex = new Int32Array(field.length)
   const cellConfig = new Uint8Array(field.length)
   const out = []
+  const active = [] // cubinhos por onde a superfície passa
   for (let k = 0; k < nz - 1; k++)
-    for (let j = 0; j < ny - 1; j++)
-      for (let i = 0; i < nx - 1; i++) {
-        const o = k * slab + j * row + i
-        let config = 0
-        for (let c = 0; c < 8; c++) if (field[o + cornerStep[c]] < 0) config |= 1 << c
+    for (let j = 0; j < ny - 1; j++) {
+      let o = k * slab + j * row
+      // Anda em x aproveitando os quatro cantos do cubinho anterior.
+      let ahead = (field[o] < 0 ? 1 : 0) | (field[o + row] < 0 ? 4 : 0) | (field[o + slab] < 0 ? 16 : 0) | (field[o + slab + row] < 0 ? 64 : 0)
+      for (let i = 0; i < nx - 1; i++, o++) {
+        const n = o + 1
+        const next = (field[n] < 0 ? 1 : 0) | (field[n + row] < 0 ? 4 : 0) | (field[n + slab] < 0 ? 16 : 0) | (field[n + slab + row] < 0 ? 64 : 0)
+        const config = ahead | (next << 1)
+        ahead = next
         if (config === 0 || config === 255) continue
+        active.push(o)
         cellConfig[o] = config
         cellVertex[o] = out.length / 3
         const { patch, count } = PATCHES[config]
@@ -214,6 +228,7 @@ export function extract({ field, nx, ny, nz, ox, oy, oz, h }) {
           out.push(ox + (i + x / n) * h, oy + (j + y / n) * h, oz + (k + z / n) * h)
         }
       }
+    }
 
   const positions = new Float32Array(out)
   const faces = []
@@ -221,34 +236,32 @@ export function extract({ field, nx, ny, nz, ox, oy, oz, h }) {
     (positions[a * 3] - positions[b * 3]) ** 2 +
     (positions[a * 3 + 1] - positions[b * 3 + 1]) ** 2 +
     (positions[a * 3 + 2] - positions[b * 3 + 2]) ** 2
-  for (let k = 1; k < nz - 1; k++)
-    for (let j = 1; j < ny - 1; j++)
-      for (let i = 1; i < nx - 1; i++) {
-        const o = k * slab + j * row + i
-        const inside = field[o] < 0
-        for (let axis = 0; axis < 3; axis++) {
-          if (inside === field[o + STEP[axis]] < 0) continue
-          const u = (axis + 1) % 3, v = (axis + 2) % 3
-          const at = (du, dv) => {
-            const cell = o - du * STEP[u] - dv * STEP[v]
-            const edge = EDGE_ID[(du << u) | (dv << v)][axis]
-            return cellVertex[cell] + PATCHES[cellConfig[cell]].patch[edge]
-          }
-          let a = at(1, 1), b = at(0, 1), c = at(0, 0), d = at(1, 0)
-          if (!inside) [b, d] = [d, b]
-          if (gap(a, c) <= gap(b, d)) faces.push(a, b, c, a, c, d)
-          else faces.push(a, b, d, b, c, d)
-        }
+  // Só quem está num cubinho ativo pode ter vizinho do outro lado.
+  for (const o of active) {
+    const inside = field[o] < 0
+    for (let axis = 0; axis < 3; axis++) {
+      if (inside === field[o + STEP[axis]] < 0) continue
+      const u = (axis + 1) % 3, v = (axis + 2) % 3
+      const at = (du, dv) => {
+        const cell = o - du * STEP[u] - dv * STEP[v]
+        const edge = EDGE_ID[(du << u) | (dv << v)][axis]
+        return cellVertex[cell] + PATCHES[cellConfig[cell]].patch[edge]
       }
+      let a = at(1, 1), b = at(0, 1), c = at(0, 0), d = at(1, 0)
+      if (!inside) [b, d] = [d, b]
+      if (gap(a, c) <= gap(b, d)) faces.push(a, b, c, a, c, d)
+      else faces.push(a, b, d, b, c, d)
+    }
+  }
   return { positions, index: new Uint32Array(faces) }
 }
 
 
-/** Aproxima cada ponto da média dos vizinhos (amount negativo afasta). */
+/** Aproxima cada ponto da média dos vizinhos (amount negativo afasta). only: marca quais mexer. */
 export function relaxer(positions, index) {
   const sum = new Float32Array(positions.length)
   const links = new Uint16Array(positions.length / 3)
-  return (amount) => {
+  return (amount, only) => {
     sum.fill(0)
     links.fill(0)
     for (let t = 0; t < index.length; t += 3)
@@ -259,7 +272,10 @@ export function relaxer(positions, index) {
         sum[a + 2] += positions[b + 2]
         links[a / 3]++
       }
-    for (let i = 0; i < sum.length; i++) positions[i] += (sum[i] / links[(i / 3) | 0] - positions[i]) * amount
+    for (let i = 0; i < sum.length; i++) {
+      const v = (i / 3) | 0
+      if (!only || only[v]) positions[i] += (sum[i] / links[v] - positions[i]) * amount
+    }
   }
 }
 
@@ -284,9 +300,9 @@ export function follower({ positions, index, mask, fur }) {
   const point = new Vector3()
   const hit = { point: new Vector3(), distance: 0, faceIndex: 0 }
   return {
-    snap(target, v) {
-      bvh.closestPointToPoint(point.fromArray(target, v * 3), hit)
-      return hit
+    /** reach: até onde procurar. Devolve null se não há nada tão perto. */
+    snap(target, v, reach = Infinity) {
+      return bvh.closestPointToPoint(point.fromArray(target, v * 3), hit, 0, reach)
     },
     /** Copia pro ponto v o que está na última face achada. */
     copy(out, v) {

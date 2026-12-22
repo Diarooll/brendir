@@ -275,3 +275,53 @@ test('pintar muda só a cor, com simetria e desfazer', () => {
   sculpt.redo()
   assert.ok(near(0.6)[7] > 0.95)
 })
+
+test('empurrar uma ponta de volta não vira a malha do avesso', () => {
+  const m = new SculptMesh(buildSphere(6))
+  const up = new Vector3(0, 1, 0), out = new Vector3(-0.8, 0, 0.6)
+  const stroke = (brush, view, times, wobble) => {
+    m.beginStroke()
+    for (let i = 0; i < times; i++) {
+      const from = view.clone().multiplyScalar(6).addScaledVector(out, wobble * Math.sin(i * 0.9)).addScaledVector(up, wobble * Math.cos(i * 0.7))
+      const hit = m.bvh.raycastFirst(new Ray(from, view.clone().negate()), 2)
+      if (hit) m.dab(brush, { center: hit.point, normal: hit.face.normal, radius: 0.25, symmetry: false }, 1)
+      m.flush()
+    }
+    m.endStroke()
+  }
+  stroke('pull', SIDE, 40, 0.06)
+  const top = reach(m, SIDE)
+  for (let k = 0; k < 5; k++) stroke('push', SIDE, 30, 0.12)
+  assert.ok(reach(m, SIDE) < top - 0.1)
+  // Dobra: dois triângulos vizinhos apontando pra lados opostos.
+  const at = (i) => new Vector3().fromArray(m.positions, i * 3)
+  const seen = new Map()
+  let folds = 0
+  for (let t = 0; t < m.index.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => at(m.index[t + k]))
+    const normal = b.sub(a).cross(c.sub(a)).normalize()
+    for (let k = 0; k < 3; k++) {
+      const v = m.index[t + k], w = m.index[t + ((k + 1) % 3)]
+      const key = Math.min(v, w) + '-' + Math.max(v, w)
+      if (seen.has(key)) folds += seen.get(key).dot(normal) < -0.2
+      else seen.set(key, normal)
+    }
+  }
+  assert.ok(folds < 5, `${folds} dobras`)
+})
+
+test('traço que cruza o meio com simetria não deixa parede no centro', () => {
+  for (const brush of ['pull', 'push', 'inflate', 'clay', 'crease']) {
+    const m = new SculptMesh(buildSphere(6))
+    const cast = (x) => m.bvh.raycastFirst(new Ray(new Vector3(x, 0.1, 6), new Vector3(0, 0, -1)), 2)
+    m.beginStroke()
+    for (let i = 0; i <= 20; i++) {
+      const hit = cast(-0.4 + 0.04 * i)
+      m.dab(brush, { center: hit.point, normal: hit.face.normal, radius: 0.2, symmetry: true }, 0.8)
+      m.flush()
+    }
+    m.endStroke()
+    const change = (x) => Math.abs(cast(x).point.length() - 1)
+    assert.ok(change(0) > change(0.15) * 0.85, `${brush}: ${change(0)} no meio, ${change(0.15)} ao lado`)
+  }
+})

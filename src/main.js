@@ -19,6 +19,16 @@ import HeavyWorker from './worker.js?worker&inline'
 const $ = (id) => document.getElementById(id)
 const canvas = $('stage')
 
+// ---------- descanso ----------
+// Parado, o app não redesenha: só acorda quando alguém mexe ou algo muda.
+let awakeUntil = 0
+function wake() {
+  awakeUntil = performance.now() + 1500
+}
+for (const type of ['pointermove', 'pointerdown', 'pointerup', 'wheel', 'keydown', 'keyup', 'input', 'click', 'resize', 'focus'])
+  addEventListener(type, wake, { capture: true, passive: true })
+document.addEventListener('visibilitychange', wake)
+
 // ---------- cena ----------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
@@ -113,6 +123,8 @@ const HINTS = {
   paint: 'Pintar: passe a caneta pra colorir. A cor não vai pra impressora.',
   fur: 'Pelo: passe a caneta pra nascer pelo. Ele só aparece na tela.',
 }
+// Tecla de cada ferramenta. W, A, S, D, Q e E são da câmera.
+const HOTKEYS = { pull: '1', push: '2', smooth: '3', grab: '4', inflate: '5', clay: '6', crease: '7', flatten: '8', mask: '9', lasso: 'l', place: 'g', paint: 'p', fur: 'f' }
 const SIMPLE = ['pull', 'push', 'smooth', 'grab', 'inflate', 'lasso', 'place', 'paint', 'fur']
 const DETAIL = { low: 50000, medium: 150000, high: 350000 }
 const state = { brush: 'pull', size: 60, strength: 50, symmetry: true, mode: 'simple', detail: 'medium', maskErase: false, paint: 'paint', fur: 'fur', ink: '#d2682a' }
@@ -237,6 +249,7 @@ function afterChange() {
 }
 /** Atualiza tudo o que depende da lista de peças. */
 function refresh() {
+  wake()
   syncScene()
   refreshHistory()
   refreshPieces()
@@ -668,6 +681,7 @@ async function print() {
 }
 function setBusy(text) {
   busy = !!text
+  wake()
   document.body.toggleAttribute('data-busy', busy)
   $('busy').textContent = text ?? ''
 }
@@ -690,6 +704,7 @@ async function takeThumb() {
   const w = canvas.width * scale, h = canvas.height * scale
   small.getContext('2d').drawImage(canvas, (small.width - w) / 2, (small.height - h) / 2, w, h)
   for (const [o, visible] of shown) o.visible = visible
+  wake()
   return new Uint8Array(await (await small.convertToBlob({ type: 'image/webp', quality: 0.85 })).arrayBuffer())
 }
 function setProject(name) {
@@ -1264,6 +1279,11 @@ function explainSlider(key) {
 }
 
 for (const b of document.querySelectorAll('[data-brush]')) {
+  const key = document.createElement('kbd')
+  key.textContent = HOTKEYS[b.dataset.brush].toUpperCase()
+  key.ariaHidden = 'true'
+  b.append(key)
+  b.setAttribute('aria-keyshortcuts', key.textContent)
   b.onclick = () => {
     setBrush(b.dataset.brush)
     explainBrush(b)
@@ -1357,12 +1377,15 @@ addEventListener('keydown', (e) => {
     return
   }
   if (e.target.matches('select')) return
-  const brush = Object.keys(HINTS)[Number(key) - 1]
-  if (brush && idle()) setBrush(brush)
-  if (key === 'g' && !e.repeat && idle()) setBrush(state.brush === 'place' ? lastBrush : 'place')
+  const brush = Object.keys(HOTKEYS).find((name) => HOTKEYS[name] === key)
+  // Mover de novo volta pro pincel de antes.
+  if (brush && !e.repeat && idle()) setBrush(brush === 'place' && state.brush === 'place' ? lastBrush : brush)
   if (key === 'delete' && !e.repeat) removePiece()
   if (key === '[') { setSlider('size', state.size - 8); explainSlider('size') }
   if (key === ']') { setSlider('size', state.size + 8); explainSlider('size') }
+  // "=" é a mesma tecla do "+", sem o Shift.
+  const force = { '+': 5, '=': 5, '-': -5, _: -5 }[key]
+  if (force && !$('strength').disabled) { setSlider('strength', state.strength + force); explainSlider('strength') }
 })
 addEventListener('contextmenu', (e) => e.preventDefault())
 
@@ -1395,6 +1418,7 @@ new ResizeObserver(() => {
   if (!w || !h) return
   renderer.setSize(w, h, false)
   view.resize()
+  wake()
 }).observe(canvas)
 
 const FORWARD = new THREE.Vector3(0, 0, 1)
@@ -1413,14 +1437,21 @@ function updateRing() {
 }
 
 const showSides = createCompass($('compass'), frame)
-let lastTime = performance.now()
+const lastView = new THREE.Matrix4()
+let lastTime = performance.now(), lastDraw = 0
 renderer.setAnimationLoop((time) => {
   const seconds = Math.min(0.1, Math.max(0, time - lastTime) / 1000)
   lastTime = time
+  preview.tick()
+  if (held.size) wake()
+  // Descansando, só o pelo continua, com metade dos quadros.
+  if (time > awakeUntil && !([...furs.values()].some((fur) => fur.moving) && time - lastDraw > 30)) return
+  lastDraw = time
   walk(seconds)
   view.update(seconds)
+  if (!camera.matrixWorld.equals(lastView)) wake() // a câmera ainda está deslizando
+  lastView.copy(camera.matrixWorld)
   showSides(camera)
-  preview.tick()
   for (const piece of model.pieces) {
     piece.sculpt.flush()
     furs.get(piece).update(piece === model.selected ? 1 : 0.5, clay)

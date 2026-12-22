@@ -127,7 +127,7 @@ export function hollow(mesh, { thickness, eyes }, vertices = VERTICES) {
   if (mesh.fur) out.fur = new Float32Array(count * FUR)
   const original = follower(mesh)
   for (let v = 0; v < count; v++) {
-    const outside = original.snap(positions, v).distance < thickness * 0.4
+    const outside = (original.snap(positions, v, thickness * 2) ?? original.snap(positions, v)).distance < thickness * 0.4
     original.copy(out, v)
     if (!outside) {
       out.mask[v] = 0

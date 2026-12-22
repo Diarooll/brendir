@@ -1,5 +1,5 @@
 // Núcleo da escultura: malha, pincéis e desfazer. Não depende da tela.
-import { BufferAttribute, BufferGeometry, Matrix4, Sphere, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, DoubleSide, Matrix4, Ray, Sphere, Vector3 } from 'three'
 import { INTERSECTED, MeshBVH, NOT_INTERSECTED } from 'three-mesh-bvh'
 
 import { FUR } from './remesh.js'
@@ -8,6 +8,9 @@ const MAX_UNDO = 60
 const MASK_SHADE = 0.62 // quanto a área protegida escurece
 
 export const BRUSHES = ['pull', 'push', 'smooth', 'grab', 'inflate', 'clay', 'crease', 'flatten', 'mask', 'unmask', 'fur', 'shave', 'comb', 'paint', 'unpaint']
+/** Pincéis que esticam a malha: depois de cada toque os pontos se espalham, pra ela não dobrar. */
+const SPREADS = ['pull', 'inflate', 'clay', 'crease']
+const SLIDE = 0.5
 /** Pincéis que mexem na cor e no pelo, sem mudar a forma. */
 export const COAT_BRUSHES = ['fur', 'shave', 'comb', 'paint', 'unpaint']
 const SIZES = { move: 3, mask: 1, fur: FUR }
@@ -471,6 +474,9 @@ export class SculptMesh {
       for (const v of all) this.#record('move', v)
       if (brush === 'smooth') this.#smooth(all, at.radius, Math.min(1, strength))
       else this.#displace(brush, area, at.radius, strength)
+      // Assenta a malha a cada toque, pra ela não amassar nem dobrar.
+      if (brush === 'push') this.#smooth(all, at.radius, Math.min(1, strength))
+      else if (SPREADS.includes(brush)) this.#smooth(all, at.radius, Math.min(1, strength), SLIDE)
       this.bvh.refit(nodes)
     }
     for (const v of all) this.#touch(v)
@@ -486,8 +492,9 @@ export class SculptMesh {
     }
   }
 
-  #smooth(all, radius, strength) {
-    const { positions: p, index, faceStart, vertexFaces, weightA, weightB, mask } = this
+  /** slide: 0 alisa; perto de 1 só espalha os pontos pela superfície, quase sem mudar a forma. */
+  #smooth(all, radius, strength, slide = 0) {
+    const { positions: p, normals: n, index, faceStart, vertexFaces, weightA, weightB, mask } = this
     // Malha mais fina precisa de mais passadas pra alisar a mesma coisa.
     const passes = Math.min(4, Math.max(1, Math.round(radius / this.averageEdge / 12)))
     const next = new Float32Array(all.length * 3)
@@ -507,9 +514,11 @@ export class SculptMesh {
           }
         const total = (to - from) * 2
         const w = Math.max(weightA[v], weightB[v]) * strength * (1 - mask[v])
-        next[i * 3] = p[o] + (x / total - p[o]) * w
-        next[i * 3 + 1] = p[o + 1] + (y / total - p[o + 1]) * w
-        next[i * 3 + 2] = p[o + 2] + (z / total - p[o + 2]) * w
+        const dx = x / total - p[o], dy = y / total - p[o + 1], dz = z / total - p[o + 2]
+        const lift = (dx * n[o] + dy * n[o + 1] + dz * n[o + 2]) * slide
+        next[i * 3] = p[o] + (dx - n[o] * lift) * w
+        next[i * 3 + 1] = p[o + 1] + (dy - n[o + 1] * lift) * w
+        next[i * 3 + 2] = p[o + 2] + (dz - n[o + 2] * lift) * w
       }
       for (let i = 0; i < all.length; i++) {
         const o = all[i] * 3
@@ -524,6 +533,7 @@ export class SculptMesh {
     const { positions: p, normals: n, weightA, weightB, mask } = this
     const step = radius * 0.12 * strength
     const soft = Math.min(1, strength * 0.5)
+    const room = brush === 'push' ? Math.min(...[...new Set([a, b])].map((plane) => this.#room(plane, radius))) : 0
     const out = [0, 0, 0]
     const height = (o, plane) =>
       (p[o] - plane.middle.x) * plane.normal.x +
@@ -537,7 +547,12 @@ export class SculptMesh {
     }
     const add = {
       pull: (o, w, plane) => along(plane, step * w),
-      push: (o, w, plane) => along(plane, -step * w),
+      // Só rebaixa o que está acima de um plano logo abaixo da superfície (como no Nomad):
+      // a ponta desce primeiro e o fundo fica parado, então a forma não vira do avesso.
+      push: (o, w, plane) => {
+        const extra = height(o, plane) + radius * 0.1
+        if (extra > 0) along(plane, -Math.min(extra * Math.min(1, strength), radius * 0.07, room) * w)
+      },
       inflate: (o, w) => {
         for (let k = 0; k < 3; k++) out[k] += n[o + k] * step * 0.8 * w
       },
@@ -558,17 +573,37 @@ export class SculptMesh {
         out[2] += (dz - plane.normal.z * d) * k
       },
     }[brush]
+    const levels = brush === 'flatten' || brush === 'clay'
     for (const v of all) {
       const wa = weightA[v], wb = weightB[v], o = v * 3
       out[0] = out[1] = out[2] = 0
-      // No meio os dois lados se encontram: mistura em vez de somar, pra não criar crista.
-      if (wa) add(o, (wa * wa) / (wa + wb), a)
-      if (wb) add(o, (wb * wb) / (wa + wb), b)
+      // No meio os dois lados se somam, senão um traço que cruza o centro deixa uma parede ali.
+      // Os que nivelam até um plano não podem passar dele.
+      const k = levels ? 1 / Math.max(1, wa + wb) : 1
+      if (wa) add(o, wa * k, a)
+      if (wb) add(o, wb * k, b)
       const free = 1 - mask[v]
       p[o] += out[0] * free
       p[o + 1] += out[1] * free
       p[o + 2] += out[2] * free
     }
+  }
+
+  /** Quanto dá pra empurrar de uma vez sem encostar na parede de trás. */
+  #room({ center, normal }, radius) {
+    const back = normal.clone().negate()
+    const side = new Vector3(back.y, back.z, back.x).cross(back).normalize()
+    const up = back.clone().cross(side)
+    let room = Infinity
+    for (const [x, y] of [[0, 0], [0.35, 0], [-0.35, 0], [0, 0.35], [0, -0.35]]) {
+      const from = center.clone().addScaledVector(side, x * radius).addScaledVector(up, y * radius).addScaledVector(normal, radius * 0.5)
+      const hits = this.bvh.raycast(new Ray(from, back), DoubleSide).sort((p, q) => p.distance - q.distance)
+      const front = hits.findIndex((h) => h.face.normal.dot(back) < 0)
+      if (front < 0) continue
+      const exit = hits.slice(front + 1).find((h) => h.face.normal.dot(back) > 0)
+      if (exit) room = Math.min(room, Math.max(0, exit.distance - hits[front].distance - radius * 0.3) * 0.25)
+    }
+    return room
   }
 
   /** Agarrar: escolhe a região no começo do traço... */
@@ -583,7 +618,7 @@ export class SculptMesh {
       share[i * 2 + 1] = wb * k
     })
     this.#release(all)
-    this.stroke.grab = { all, nodes, share }
+    this.stroke.grab = { all, nodes, share, radius: at.radius }
   }
 
   /** ...e leva a região junto com a caneta. delta é contado desde o começo. */
@@ -600,11 +635,26 @@ export class SculptMesh {
     this.bvh.refit(grab.nodes)
   }
 
+  /** Depois de agarrar, espalha os pontos do pedaço esticado. */
+  #settle({ all, nodes, share, radius }) {
+    this.flush() // as normais precisam estar em dia
+    all.forEach((v, i) => {
+      // Mais no meio do caminho, onde a malha estica; a ponta fica onde a pessoa soltou.
+      const w = share[i * 2] + share[i * 2 + 1]
+      this.weightA[v] = 4 * w * Math.max(0, 1 - w)
+    })
+    for (let i = 0; i < 4; i++) this.#smooth(all, radius, 1, SLIDE)
+    this.#release(all)
+    for (const v of all) this.#touch(v)
+    this.bvh.refit(nodes)
+  }
+
   /** Termina o traço. Devolve se algo mudou e se a malha esticou demais ali. */
   endStroke() {
     const s = this.stroke
     this.stroke = null
     if (!s || !s.vertices.length) return { changed: false, stretched: false }
+    if (s.grab) this.#settle(s.grab)
     const layer = s.kind === 'move' ? this.activeLayer : null
     const entry = { kind: s.kind, vertices: Uint32Array.from(s.vertices), values: Float32Array.from(s.before), layer }
     if (layer) this.#store(layer, entry.vertices, entry.values)

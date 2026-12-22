@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Matrix4, PerspectiveCamera } from 'three'
+import { Matrix4, PerspectiveCamera, Vector3 } from 'three'
 import { buildSphere } from '../src/sculpt.js'
 import { bounds, inspect } from '../src/shapes.js'
 import { trim } from '../src/trim.js'
@@ -53,4 +53,31 @@ test('laço no meio abre um túnel fechado', () => {
 test('fora não corta, e tudo dentro some', () => {
   assert.equal(trim(ball(3), box(0, 0, 40, 40), view, false), undefined)
   assert.equal(trim(ball(3), box(0, 0, 800, 800), view, false), null)
+})
+
+test('contorno tremido dá um corte liso, sem dobras na borda', () => {
+  let seed = 7
+  const shake = () => ((seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5) * 4
+  const wobbly = Array.from({ length: 90 }, (_, i) => [560 + 90 * Math.cos(i * 0.07) + shake(), 400 + 150 * Math.sin(i * 0.07) + shake()])
+  const out = trim(ball(6), wobbly, view, true)
+  assert.deepEqual(inspect(out), { closed: true, parts: 1 })
+  const { positions: p, index } = out
+  const at = (v) => new Vector3().fromArray(p, v * 3)
+  const seen = new Map(), angles = []
+  for (let t = 0; t < index.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => at(index[t + k]))
+    const cutFace = [a, b, c].every((v) => v.length() < 0.95)
+    const normal = b.sub(a).cross(c.sub(a)).normalize()
+    for (let k = 0; k < 3; k++) {
+      const v = index[t + k], w = index[t + ((k + 1) % 3)]
+      const key = Math.min(v, w) + '-' + Math.max(v, w)
+      const other = seen.get(key)
+      if (!other) seen.set(key, { normal, cutFace })
+      else if (cutFace && other.cutFace) angles.push((Math.acos(Math.min(1, normal.dot(other.normal))) * 180) / Math.PI)
+    }
+  }
+  angles.sort((a, b) => a - b)
+  assert.ok(angles.length > 1000)
+  assert.ok(angles[Math.floor(angles.length * 0.95)] < 4.5, `95% até ${angles[Math.floor(angles.length * 0.95)]} graus`)
+  assert.ok(angles.at(-1) < 12, `maior dobra: ${angles.at(-1)} graus`)
 })

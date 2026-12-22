@@ -59,6 +59,9 @@ button[aria-pressed='true']:hover { background: var(--accent); }
 body[data-mode='full'] .brushes { grid-template-columns: 1fr 1fr; }
 .brushes button { width: 70px; height: 56px; padding: 0; display: grid; place-content: center; justify-items: center; gap: 2px; font-size: 12.5px; }
 .brushes svg { width: 23px; height: 23px; }
+.brushes button { position: relative; }
+.brushes kbd { position: absolute; top: 4px; right: 6px; min-width: 0; padding: 0; background: none; color: var(--muted); font-size: 11px; line-height: 1.2; }
+.brushes [aria-pressed='true'] kbd { color: inherit; }
 .mode button { min-height: 32px; padding: 0 10px; font-size: 13px; }
 svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 

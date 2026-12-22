@@ -11,7 +11,7 @@ function setup(side = new Vector3(0, 0, 1)) {
   view.reset(new Vector3(), 1, side)
   view.update(Infinity)
   view.camera.updateMatrixWorld()
-  const gizmo = new Gizmo(view, { style: {} })
+  const gizmo = new Gizmo(view, { style: {}, offsetWidth: 40, offsetHeight: 20 })
   gizmo.show(new Vector3())
   return gizmo
 }
@@ -67,4 +67,14 @@ test('cubo estica um eixo e a bolinha do canto muda tudo', () => {
 
 test('fora das alças não pega nada', () => {
   assert.equal(setup().begin(900, 100), false)
+})
+
+test('com a peça fora do meio, a fatia do giro fica no mesmo plano do círculo', () => {
+  const g = setup()
+  g.show(new Vector3(0.8, 0.4, 0))
+  const [x, y] = g.handles.get('turnView').line[0]
+  assert.ok(g.begin(x, y))
+  g.move(x - 20, y - 60)
+  const facing = (o) => new Vector3(0, 0, 1).applyQuaternion(o.quaternion)
+  near(facing(g.slice).dot(facing(g.handles.get('turnView').group)), 1, 1e-6)
 })

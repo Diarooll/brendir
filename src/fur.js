@@ -4,6 +4,8 @@ import { FUR } from './remesh.js'
 
 export const FUR_DEFAULTS = { length: 45, volume: 55, curl: 15, visible: true }
 const SEGMENTS = 5
+/** Quem pediu menos movimento no sistema fica com o pelo parado. */
+const calm = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)') ?? { matches: true }
 
 const strand = (() => {
   const position = [], index = []
@@ -18,7 +20,7 @@ const vertexShader = `
 attribute vec3 root, up, way;
 attribute vec4 tint;
 attribute vec2 kind; // quantidade, sorteio
-uniform float size, curl, thickness, dim;
+uniform float size, curl, thickness, dim, time;
 uniform vec3 clay;
 varying vec3 shade;
 
@@ -31,6 +33,9 @@ vec3 along(float t, vec3 d, vec3 side, vec3 clump, float reach, float r) {
   vec3 p = up * (t * 0.62 - t * t * 0.3) + d * (t * 0.35 + t * t * 0.55);
   float wave = t * 9.0 + r * 40.0;
   p += (side * sin(wave) + up * cos(wave) * 0.5) * curl * 0.16 * t;
+  // Brisa: uma onda lenta passa pela peça e mexe só as pontas.
+  float breeze = sin(time * 1.3 + dot(root, vec3(2.1, 1.3, 1.7))) + 0.5 * sin(time * 2.9 + r * 6.28 + root.y * 4.0);
+  p += (side * 0.7 + d * 0.3) * breeze * 0.07 * t * t;
   return root + p * reach + clump * t * t * 0.7;
 }
 void main() {
@@ -80,7 +85,7 @@ export class FurVisual {
       vertexShader,
       fragmentShader,
       side: THREE.DoubleSide,
-      uniforms: { size: { value: 0 }, curl: { value: 0 }, thickness: { value: 0.005 }, dim: { value: 1 }, clay: { value: new THREE.Color('#ffffff') } },
+      uniforms: { size: { value: 0 }, curl: { value: 0 }, thickness: { value: 0.005 }, dim: { value: 1 }, time: { value: 0 }, clay: { value: new THREE.Color('#ffffff') } },
     })
     this.object = new THREE.Mesh(new THREE.InstancedBufferGeometry(), this.material)
     this.object.frustumCulled = false
@@ -141,6 +146,11 @@ export class FurVisual {
     this.object.geometry = g
   }
 
+  /** O pelo está na tela e balançando. */
+  get moving() {
+    return this.object.visible && this.object.geometry.instanceCount > 0 && !calm.matches
+  }
+
   /** Chamar a cada quadro; só trabalha se algo mudou. dim escurece peças não escolhidas. */
   update(dim, clay) {
     const { sculpt, settings, object } = this
@@ -151,6 +161,7 @@ export class FurVisual {
     u.curl.value = settings.curl / 100
     u.thickness.value = 0.0075 - settings.volume * 0.00003
     u.dim.value = dim
+    if (!calm.matches) u.time.value = (performance.now() / 1000) % 3600
     if (clay) u.clay.value.set(clay)
     const strands = Math.round(25000 + settings.volume * 1500)
     const key = `${sculpt.meshId}/${strands}`
