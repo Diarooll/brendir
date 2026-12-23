@@ -997,7 +997,6 @@ function setMode(mode) {
   state.mode = mode
   localStorage.setItem('mode', mode)
   document.body.dataset.mode = mode
-  if (mode === 'simple') setTab('pieces')
   for (const b of document.querySelectorAll('[data-set-mode]')) b.setAttribute('aria-pressed', b.dataset.setMode === mode)
   setBrush(mode === 'simple' && !SIMPLE.includes(state.brush) ? 'pull' : state.brush)
 }

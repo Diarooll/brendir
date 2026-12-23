@@ -7,7 +7,7 @@ const MIN = 0.6, MAX = 16
 const UP = new Vector3(0, 1, 0)
 const FOV = 35, FLAT_FOV = 1.5
 const half = (fov) => Math.tan(MathUtils.degToRad(fov / 2))
-const DEFAULT_SIDE = new Vector3(1.1, 1, 5)
+const DEFAULT_SIDE = new Vector3(0, 0, 1)
 
 export class FreeCamera {
   constructor(element) {
