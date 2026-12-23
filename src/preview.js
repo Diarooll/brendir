@@ -76,7 +76,7 @@ export class BrushPreview {
     this.ray.origin.set(x, y, 5)
     this.ray.direction.set(0, 0, -1)
     const hit = this.sculpt.bvh.raycastFirst(this.ray, THREE.FrontSide)
-    return hit && { center: hit.point, normal: hit.face.normal, radius: this.settings.radius, symmetry: false, color: this.settings.color }
+    return hit && { center: hit.point, normal: hit.face.normal, radius: this.settings.radius, hardness: this.settings.hardness, symmetry: false, color: this.settings.color }
   }
 
   #begin() {

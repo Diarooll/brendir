@@ -44,6 +44,31 @@ test('puxar levanta, empurrar afunda', () => {
   assert.ok(hit.point.length() < 0.9)
 })
 
+test('puxar várias vezes sobe a área toda do círculo, e a dureza alarga a ponta', () => {
+  const width = (radius, hardness) => {
+    const m = make()
+    m.beginStroke()
+    for (let i = 0; i < 15; i++) {
+      const hit = m.bvh.raycastFirst(new Ray(SIDE.clone().multiplyScalar(9), SIDE.clone().negate()), 0)
+      m.dab('pull', { center: hit.point, normal: hit.face.normal, radius, hardness, symmetry: false }, 1)
+      m.flush()
+    }
+    m.endStroke()
+    const half = 1 + (reach(m, SIDE) - 1) / 2
+    let widest = 0
+    for (let i = 0; i < m.count; i++) {
+      const v = new Vector3().fromArray(m.positions, i * 3), along = v.dot(SIDE)
+      if (Math.abs(along - half) < radius * 0.15) widest = Math.max(widest, Math.sqrt(v.lengthSq() - along * along))
+    }
+    return widest / radius
+  }
+  for (const radius of [0.3, 0.6]) {
+    const soft = width(radius, 0), middle = width(radius, 0.5), hard = width(radius, 1)
+    assert.ok(middle > 0.55, `largura ${middle}`)
+    assert.ok(soft < middle - 0.08 && hard > middle + 0.08, `${soft} ${middle} ${hard}`)
+  }
+})
+
 test('mais pressão esculpe mais fundo', () => {
   const soft = make(), hard = make()
   paint(soft, 'pull', SIDE, 0.3)

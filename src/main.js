@@ -106,6 +106,12 @@ const ring = new THREE.LineLoop(
 ring.renderOrder = 2
 ring.visible = false
 scene.add(ring)
+// Bolinha no centro do pincel e, com simetria, outra onde ele age do outro lado.
+const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: '#ffd9bd', depthTest: false, transparent: true, opacity: 0.9 }))
+dot.renderOrder = 2
+dot.visible = false
+const twin = dot.clone()
+scene.add(dot, twin)
 
 // ---------- estado ----------
 const HINTS = {
@@ -158,6 +164,7 @@ const target = (hit) => ({
   center: hit.point,
   normal: hit.face.normal,
   radius: worldRadius(hit.point),
+  hardness: state.strength / 100, // mais força sobe mais duro
   symmetry: state.symmetry,
 })
 
@@ -1237,7 +1244,7 @@ function showPopup(anchor, title, text, brush, animate) {
   if (example) {
     // Mesma proporção do pincel na bola inicial, vista na distância normal.
     const radius = state.size * 0.0043
-    preview.start({ brush, radius, strength: dabStrength(brush, 0.6), color: inkNumbers() }, animate)
+    preview.start({ brush, radius, strength: dabStrength(brush, 0.6), hardness: state.strength / 100, color: inkNumbers() }, animate)
   } else preview.stop()
   const popup = $('popup')
   const a = anchor.getBoundingClientRect()
@@ -1428,12 +1435,16 @@ function updateRing() {
   const onHandle = gizmo.dragging || (state.brush === 'place' && hover && gizmo.hover(hover.x, hover.y))
   const hidden = drag || stroke?.grab || state.brush === 'place' || state.brush === 'lasso'
   const hit = place && !hidden && pick(place.x, place.y)
-  ring.visible = !!hit
+  ring.visible = dot.visible = !!hit
+  twin.visible = !!hit && state.symmetry
   canvas.style.cursor = hit ? 'none' : onHandle ? 'pointer' : state.brush === 'lasso' && !drag ? 'crosshair' : drag || stroke?.grab ? 'grabbing' : 'grab'
   if (!hit) return
   ring.position.copy(hit.point)
   ring.quaternion.setFromUnitVectors(FORWARD, hit.face.normal)
   ring.scale.setScalar(worldRadius(hit.point))
+  dot.position.copy(hit.point)
+  twin.position.copy(hit.point).setX(-hit.point.x)
+  for (const d of [dot, twin]) d.scale.setScalar(5 * view.pixelSize(depthOf(d.position)))
 }
 
 const showSides = createCompass($('compass'), frame)

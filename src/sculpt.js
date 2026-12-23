@@ -402,12 +402,93 @@ export class SculptMesh {
     return found
   }
 
-  /** Reúne os dois lados do pincel (o segundo só existe com simetria). */
-  #area({ center, normal, radius, symmetry }, wholeShape) {
+  /**
+   * Tudo o que está embaixo do círculo, seguindo a superfície a partir do centro.
+   * Diferente de #gather, a base não fica pra trás quando a ponta já subiu.
+   * hardness: 0 sobe em morro suave; 1 sobe quase reto, com o topo largo.
+   */
+  #column(start, center, axis, radius, hardness, weights, nodes) {
+    const { index, positions: p, normals: n, mark, faceStart, vertexFaces } = this
+    const id = ++this.markId
+    const found = []
+    const flat = hardness * 0.7, power = 3 - hardness
+    let low = 0, high = 0
+    const visit = (v) => {
+      if (mark[v] === id) return
+      mark[v] = id
+      const o = v * 3
+      const dx = p[o] - center.x, dy = p[o + 1] - center.y, dz = p[o + 2] - center.z
+      const along = dx * axis.x + dy * axis.y + dz * axis.z
+      const d = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - along * along)) / radius
+      if (d >= 1) return
+      const facing = Math.min(1, (n[o] * axis.x + n[o + 1] * axis.y + n[o + 2] * axis.z) * 2 + 1)
+      if (facing <= 0) return // lado de trás
+      const x = Math.max(0, d - flat) / (1 - flat)
+      weights[v] = Math.pow(1 - x * x, power) * facing
+      low = Math.min(low, along)
+      high = Math.max(high, along)
+      found.push(v)
+    }
+    visit(start)
+    for (let i = 0; i < found.length; i++)
+      for (let f = faceStart[found[i]]; f < faceStart[found[i] + 1]; f++)
+        for (let k = 0; k < 3; k++) visit(index[vertexFaces[f] * 3 + k])
+
+    const middle = new Vector3()
+    this.bvh.shapecast({
+      intersectsBounds: (box, isLeaf, score, depth, node) => {
+        const half = box.min.distanceTo(box.max) / 2
+        box.getCenter(middle).sub(center)
+        const along = middle.dot(axis)
+        const away = Math.sqrt(Math.max(0, middle.lengthSq() - along * along))
+        if (away > radius + half || along < low - half || along > high + half) return NOT_INTERSECTED
+        nodes.add(node)
+        return INTERSECTED
+      },
+      intersectsRange: () => false,
+    })
+    return found
+  }
+
+  /** O vértice mais perto do centro do pincel. */
+  #nearest(vertices, { x, y, z }) {
+    const p = this.positions
+    let best = -1, least = Infinity
+    for (const v of vertices) {
+      const d = (p[v * 3] - x) ** 2 + (p[v * 3 + 1] - y) ** 2 + (p[v * 3 + 2] - z) ** 2
+      if (d < least) {
+        least = d
+        best = v
+      }
+    }
+    return best
+  }
+
+  /**
+   * Insistindo no mesmo lugar, mantém a direção de subida: se ela tremer a cada toque, a base do
+   * bico enche de gominhos. Quando a caneta anda, a direção acompanha a superfície.
+   */
+  #steady(axis, center, radius, side) {
+    const held = this.stroke.axes[side]
+    if (!held) {
+      this.stroke.axes[side] = { axis: axis.clone(), around: center.clone() }
+      return
+    }
+    const away = center.clone().sub(held.around).projectOnPlane(held.axis).length() / radius
+    axis.lerp(held.axis, 0.9 - 0.7 * Math.min(1, away)).normalize()
+    held.axis.copy(axis)
+    held.around.lerp(center, 0.15)
+  }
+
+  /**
+   * Reúne os dois lados do pincel (o segundo só existe com simetria).
+   * column: pega a coluna inteira embaixo do círculo, em vez de só o que está perto do centro.
+   */
+  #area({ center, normal, radius, symmetry, hardness = 0.5 }, wholeShape, column) {
     const nodes = new Set()
     const flip = (v) => new Vector3(-v.x, v.y, v.z)
     const make = (c, n, weights) => {
-      const vertices = this.#gather(c, radius, weights, nodes, wholeShape ? null : n)
+      let vertices = this.#gather(c, radius, weights, nodes, wholeShape ? null : n)
       const plane = { center: c, normal: new Vector3(), middle: new Vector3() }
       let total = 0
       for (const v of vertices) {
@@ -422,6 +503,12 @@ export class SculptMesh {
       }
       plane.normal.normalize()
       if (total) plane.middle.divideScalar(total)
+      if (column && vertices.length) {
+        const start = this.#nearest(vertices, c)
+        this.#steady(plane.normal, c, radius, weights === this.weightA ? 0 : 1)
+        for (const v of vertices) weights[v] = 0
+        vertices = this.#column(start, c, plane.normal, radius, hardness, weights, nodes)
+      }
       return { vertices, plane }
     }
     const a = make(center, normal, this.weightA)
@@ -439,7 +526,7 @@ export class SculptMesh {
   }
 
   beginStroke() {
-    this.stroke = { kind: null, vertices: [], before: [], grab: null }
+    this.stroke = { kind: null, vertices: [], before: [], grab: null, axes: [] }
     this.strokeId++
   }
 
@@ -460,12 +547,12 @@ export class SculptMesh {
 
   /**
    * Um toque do pincel.
-   * at: { center, normal, radius, symmetry }; strength: 0 a 1 (pode passar um pouco).
+   * at: { center, normal, radius, symmetry, hardness (só no Puxar) }; strength: 0 a 1 (pode passar um pouco).
    */
   dab(brush, at, strength) {
     if (!this.stroke || strength <= 0) return
     if (COAT_BRUSHES.includes(brush)) this.#ensureFur()
-    const area = this.#area(at, brush === 'smooth')
+    const area = this.#area(at, brush === 'smooth', brush === 'pull')
     const { all, nodes } = area
     if (!all.length) return
     if (brush === 'mask' || brush === 'unmask') this.#paintMask(all, brush === 'mask' ? strength : -strength)
