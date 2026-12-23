@@ -19,6 +19,7 @@ export async function packProject({ pieces, color, fur }) {
     active: mesh.active ?? -1,
     fur: !!mesh.fur,
     head: mesh.head ?? undefined,
+    grain: mesh.grain,
   })))
   const listBytes = Math.ceil(list.length / 4) * 4 // os números da malha precisam começar em múltiplo de 4
   const start = new Uint8Array(HEADER + listBytes).fill(32)
@@ -56,7 +57,7 @@ export async function unpackProject(bytes) {
     offset += length * 4
     return out
   }
-  const pieces = list.map(({ name, vertices, triangles, layers = [], active = -1, fur, head }) => {
+  const pieces = list.map(({ name, vertices, triangles, layers = [], active = -1, fur, head, grain }) => {
     if (!(vertices > 3) || !(triangles > 3)) throw invalid()
     const mesh = { positions: take(Float32Array, vertices * 3), index: take(Uint32Array, triangles * 3), mask: take(Float32Array, vertices) }
     if (!mesh.positions.every(Number.isFinite) || !mesh.mask.every(Number.isFinite) || mesh.index.some((i) => i >= vertices)) throw invalid()
@@ -71,6 +72,7 @@ export async function unpackProject(bytes) {
     if (mesh.fur && !mesh.fur.every(Number.isFinite)) throw invalid()
     const numbers = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite)
     if (head && numbers(head.eyes, 3) && numbers(head.matrix, 16)) mesh.head = { eyes: head.eyes, matrix: head.matrix, worn: !!head.worn }
+    if (Number.isFinite(grain) && grain > 0) mesh.grain = grain
     mesh.active = Number.isInteger(active) && active >= -1 && active < layers.length ? active : -1
     return { name: String(name).slice(0, 60), mesh }
   })

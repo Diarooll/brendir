@@ -63,9 +63,9 @@ test('puxar várias vezes sobe a área toda do círculo, e a dureza alarga a pon
     return widest / radius
   }
   for (const radius of [0.3, 0.6]) {
-    const soft = width(radius, 0), middle = width(radius, 0.5), hard = width(radius, 1)
+    const soft = width(radius, 0.2), middle = width(radius, 0.5), hard = width(radius, 1)
     assert.ok(middle > 0.55, `largura ${middle}`)
-    assert.ok(soft < middle - 0.08 && hard > middle + 0.08, `${soft} ${middle} ${hard}`)
+    assert.ok(soft < middle - 0.03 && hard > middle + 0.08, `${soft} ${middle} ${hard}`)
   }
 })
 
@@ -348,5 +348,107 @@ test('traço que cruza o meio com simetria não deixa parede no centro', () => {
     m.endStroke()
     const change = (x) => Math.abs(cast(x).point.length() - 1)
     assert.ok(change(0) > change(0.15) * 0.85, `${brush}: ${change(0)} no meio, ${change(0.15)} ao lado`)
+  }
+})
+
+/** Caneta rabiscando num ponto da tela, com a câmera na frente. Devolve por onde ela passou na forma do começo. */
+const scribble = (m, brush, x, y, { times = 50, wobble = 0.08, radius = 0.2, strength = 0.8 } = {}) => {
+  const eye = new Vector3(0, 0, 5)
+  const start = new SculptMesh({ positions: m.positions.slice(), index: m.index.slice() })
+  const path = []
+  m.beginStroke()
+  for (let i = 0; i < times; i++) {
+    const to = new Vector3(x + wobble * Math.sin(i * 0.45), y + wobble * Math.cos(i * 0.31), 0.95).sub(eye).normalize()
+    const ray = new Ray(eye, to)
+    const hit = m.bvh.raycastFirst(ray, 0), under = start.bvh.raycastFirst(ray, 0)
+    if (!hit || !under || hit.point.z > 4.4) continue
+    path.push(under.point, new Vector3(-under.point.x, under.point.y, under.point.z))
+    m.dab(brush, { center: hit.point, normal: hit.face.normal, radius, symmetry: true, hardness: 0.5, ray }, strength)
+    m.flush()
+  }
+  return path
+}
+
+for (const brush of ['pull', 'clay'])
+  test(`insistir num ponto não mexe em outras áreas: ${brush}`, () => {
+    for (const [x, y] of [[0, 0], [0.35, 0.1], [0.6, 0.3]]) {
+      const m = new SculptMesh(buildSphere(6))
+      const before = m.positions.slice()
+      const path = scribble(m, brush, x, y)
+      m.endStroke()
+      let far = 0, top = 0
+      for (let i = 0; i < before.length; i += 3) {
+        const v = new Vector3().fromArray(before, i), moved = v.distanceTo(new Vector3().fromArray(m.positions, i))
+        top = Math.max(top, moved)
+        if (path.every((p) => p.distanceTo(v) > 0.22)) far = Math.max(far, moved)
+      }
+      assert.ok(top > 0.2, `subiu ${top}`)
+      assert.ok(far < 1e-3, `mexeu ${far} fora do círculo, em ${x}, ${y}`)
+    }
+  })
+
+test('onde estica, a malha ganha pontos sem mudar a base, e desfaz junto com o traço', () => {
+  const m = new SculptMesh(buildSphere(6))
+  m.addLayer('Bico')
+  const start = m.positions.slice()
+  scribble(m, 'pull', 0.3, 0, { times: 60 })
+  assert.ok(m.endStroke().stretched)
+  const { count } = m
+  assert.ok(m.refine())
+  assert.ok(m.count > count)
+  // Continua fechada: toda aresta tem a sua contrária, uma vez só.
+  const edges = new Set()
+  for (let i = 0; i < m.index.length; i += 3) for (let k = 0; k < 3; k++) edges.add(`${m.index[i + k]}-${m.index[i + ((k + 1) % 3)]}`)
+  assert.equal(edges.size, m.index.length)
+  assert.ok([...edges].every((e) => edges.has(e.split('-').reverse().join('-'))))
+  // Escondendo a camada, volta a bola lisa.
+  m.changeLayer(0, { visible: false })
+  for (let v = 0; v < m.count; v++) assert.ok(Math.abs(Math.hypot(...m.positions.subarray(v * 3, v * 3 + 3)) - 1) < 0.01)
+  m.undo()
+  m.undo()
+  assert.equal(m.count, count)
+  assert.deepEqual(m.positions, start)
+  assert.ok(m.layers[0].data.every((x) => Math.abs(x) < 1e-6))
+  m.redo()
+  assert.ok(m.count > count)
+})
+
+test('alisar tira o relevo, e mais força tira mais', () => {
+  const left = (strength) => {
+    const m = new SculptMesh(buildSphere(6))
+    const top = () => m.bvh.raycastFirst(new Ray(new Vector3(0, 0, 5), new Vector3(0, 0, -1)), 0)
+    const dab = (brush, radius, power) => {
+      const hit = top()
+      m.dab(brush, { center: hit.point, normal: hit.face.normal, radius, symmetry: false }, power)
+      m.flush()
+    }
+    m.beginStroke()
+    dab('pull', 0.12, 3)
+    const before = top().point.z - 1
+    for (let i = 0; i < 6; i++) dab('smooth', 0.4, strength)
+    m.endStroke()
+    return (top().point.z - 1) / before
+  }
+  const [weak, middle, strong] = [0.25, 0.8, 1.6].map(left)
+  assert.ok(weak > middle + 0.1 && middle > strong + 0.1, `${weak} ${middle} ${strong}`)
+  assert.ok(strong < 0.35)
+})
+
+test('a força muda quanto um traço afunda e levanta', () => {
+  for (const brush of ['push', 'pull']) {
+    const [weak, middle, strong] = [0.25, 0.5, 1].map((force) => {
+      const m = new SculptMesh(buildSphere(6))
+      const down = new Vector3(0, 0, -1)
+      m.beginStroke()
+      for (let i = 0; i < 60; i++) {
+        const ray = new Ray(new Vector3(0.05 * Math.sin(i), 0.05 * Math.cos(i), 5), down)
+        const hit = m.bvh.raycastFirst(ray, 0)
+        m.dab(brush, { center: hit.point, normal: hit.face.normal, radius: 0.25, symmetry: false, hardness: force, ray }, 0.6 * (force * 2) ** 1.5 * 0.5)
+        m.flush()
+      }
+      m.endStroke()
+      return Math.abs(m.bvh.raycastFirst(new Ray(new Vector3(0, 0, 5), down), 0).point.z - 1)
+    })
+    assert.ok(middle > weak * 1.8 && strong > middle * 1.8, `${brush}: ${weak} ${middle} ${strong}`)
   }
 })

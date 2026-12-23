@@ -165,27 +165,40 @@ const target = (hit) => ({
   normal: hit.face.normal,
   radius: worldRadius(hit.point),
   hardness: state.strength / 100, // mais força sobe mais duro
+  ray: raycaster.ray,
   symmetry: state.symmetry,
 })
 
 // O mouse não tem pressão, então usa um valor fixo no meio.
 const pressureOf = (e) => (e.pointerType === 'pen' ? e.pressure : 0.5)
 
+const SPACING = 0.22 // distância entre toques, em relação ao tamanho
+const LIFTED = ['pull', 'clay']
+const CLOSE = { pull: 0.08, clay: 0.08, push: 0.11 }
 function dabStrength(brush, pressure) {
   const force = (state.strength / 50) * Math.pow(pressure, 1.4)
+  // Curva: pouca força mal mexe, muita força mexe bastante.
+  const curved = force * Math.sqrt(state.strength / 50)
   if (COAT_BRUSHES.includes(brush)) return Math.min(1, force * 1.6)
-  return ['smooth', 'mask', 'unmask'].includes(brush) ? Math.min(1, force * 2.2) : force * 1.6
+  return brush === 'smooth' ? Math.min(2.5, force * 2.2) : ['mask', 'unmask'].includes(brush) ? Math.min(1, force * 2.2) : curved * 1.6
 }
-function dabAt(x, y, pressure) {
+/** share: parte da força, quando os toques vêm mais juntos. */
+function dabAt(x, y, pressure, share = 1) {
   const hit = pick(x, y)
   if (!hit) return
+  // O bico que vem na direção da câmera para antes de encostar nela.
+  const depth = depthOf(hit.point)
+  stroke.depth ??= depth
+  if (LIFTED.includes(stroke.brush) && depth < stroke.depth * 0.45) return
   const at = target(hit)
+  // O bico vem na direção da câmera: sem isto o círculo encolheria enquanto ele cresce.
+  if (LIFTED.includes(stroke.brush)) at.radius = stroke.radius ??= at.radius
   if (COAT_BRUSHES.includes(stroke.brush)) {
     at.color = inkNumbers()
     if (stroke.last && stroke.last.distanceToSquared(hit.point) > 1e-10) at.move = hit.point.clone().sub(stroke.last).normalize()
     stroke.last = hit.point.clone()
   }
-  stroke.piece.sculpt.dab(stroke.brush, at, dabStrength(stroke.brush, pressure))
+  stroke.piece.sculpt.dab(stroke.brush, at, dabStrength(stroke.brush, pressure) * share)
 }
 
 /** O que o pincel escolhido faz agora: Pelo, por exemplo, pode colocar, tirar ou pentear. */
@@ -220,14 +233,17 @@ function startStroke(e, hit) {
 
 function continueStroke(e) {
   const x1 = e.clientX, y1 = e.clientY, p1 = pressureOf(e)
-  const step = Math.max(2, state.size * 0.22)
+  // Borda dura deixa degraus: nesses pincéis os toques vêm mais juntos e mais fracos.
+  const step = Math.max(2, state.size * (CLOSE[stroke.brush] ?? SPACING))
+  let share = CLOSE[stroke.brush] ? Math.min(1, step / (state.size * SPACING)) : 1
+  if (stroke.brush === 'push') share **= 0.5 // nele a força conta duas vezes: na velocidade e na profundidade
   let distance = Math.hypot(x1 - stroke.x, y1 - stroke.y)
   while (distance >= step) {
     const t = step / distance
     stroke.x += (x1 - stroke.x) * t
     stroke.y += (y1 - stroke.y) * t
     stroke.pressure += (p1 - stroke.pressure) * t
-    dabAt(stroke.x, stroke.y, stroke.pressure)
+    dabAt(stroke.x, stroke.y, stroke.pressure, share)
     distance = Math.hypot(x1 - stroke.x, y1 - stroke.y)
   }
 }
@@ -243,6 +259,8 @@ function finishStroke() {
   const { piece } = stroke
   stroke = null
   const result = piece.sculpt.endStroke()
+  // Onde esticou, a malha ganha detalhe sozinha. O aviso só aparece se ela já estiver cheia.
+  if (result.stretched && piece.sculpt.refine()) result.stretched = false
   if (result.changed) {
     model.changed(piece)
     afterChange()

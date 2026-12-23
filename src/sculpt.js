@@ -1,16 +1,20 @@
 // Núcleo da escultura: malha, pincéis e desfazer. Não depende da tela.
-import { BufferAttribute, BufferGeometry, DoubleSide, Matrix4, Ray, Sphere, Vector3 } from 'three'
+import { Box3, BufferAttribute, BufferGeometry, DoubleSide, Matrix4, Ray, Sphere, Triangle, Vector3 } from 'three'
 import { INTERSECTED, MeshBVH, NOT_INTERSECTED } from 'three-mesh-bvh'
 
 import { FUR } from './remesh.js'
 
 const MAX_UNDO = 60
+const MAX_UNDO_BYTES = 256e6 // malhas inteiras guardadas no desfazer
+const MAX_VERTICES = 400000 // daí pra cima não cria mais detalhe sozinho
 const MASK_SHADE = 0.62 // quanto a área protegida escurece
 
 export const BRUSHES = ['pull', 'push', 'smooth', 'grab', 'inflate', 'clay', 'crease', 'flatten', 'mask', 'unmask', 'fur', 'shave', 'comb', 'paint', 'unpaint']
 /** Pincéis que esticam a malha: depois de cada toque os pontos se espalham, pra ela não dobrar. */
 const SPREADS = ['pull', 'inflate', 'clay', 'crease']
 const SLIDE = 0.5
+/** Pincéis que levantam sempre a mesma área, medida na forma de quando o traço começou. */
+const LIFTS = ['pull', 'clay']
 /** Pincéis que mexem na cor e no pelo, sem mudar a forma. */
 export const COAT_BRUSHES = ['fur', 'shave', 'comb', 'paint', 'unpaint']
 const SIZES = { move: 3, mask: 1, fur: FUR }
@@ -69,6 +73,28 @@ export function buildSphere(subdivisions) {
 }
 
 let nextMeshId = 1
+
+/** Lista numérica que cresce, sem o peso de uma lista comum. */
+class Growing {
+  constructor(data, room = data.length + 60000) {
+    this.data = new data.constructor(room)
+    this.data.set(data)
+    this.length = data.length
+  }
+
+  push(...values) {
+    if (this.length + values.length > this.data.length) {
+      const bigger = new this.data.constructor(this.data.length * 2)
+      bigger.set(this.data)
+      this.data = bigger
+    }
+    for (const value of values) this.data[this.length++] = value
+  }
+
+  get done() {
+    return this.data.slice(0, this.length)
+  }
+}
 
 /** Quanto a camada pesa agora na forma. */
 const amount = (layer) => (layer.visible ? layer.weight : 0)
@@ -195,10 +221,10 @@ export class SculptMesh {
   }
 
   get data() {
-    return { positions: this.positions, index: this.index, mask: this.mask, fur: this.fur, head: this.head, ...this.layerState }
+    return { positions: this.positions, index: this.index, mask: this.mask, fur: this.fur, head: this.head, grain: this.grain, ...this.layerState }
   }
 
-  #setMesh({ positions, index, mask, fur }) {
+  #setMesh({ positions, index, mask, fur, grain }) {
     this.positions = positions
     this.index = index
     const count = (this.count = positions.length / 3)
@@ -235,6 +261,7 @@ export class SculptMesh {
     let total = 0
     for (let i = 0; i < index.length; i += 3) total += this.#edge(index[i], index[i + 1])
     this.averageEdge = total / (index.length / 3)
+    this.grain = grain ?? this.averageEdge // tamanho normal dos triângulos, antes de criar detalhe
     this.flush()
   }
 
@@ -403,92 +430,141 @@ export class SculptMesh {
   }
 
   /**
-   * Tudo o que está embaixo do círculo, seguindo a superfície a partir do centro.
-   * Diferente de #gather, a base não fica pra trás quando a ponta já subiu.
+   * Área do Puxar e da Argila, medida na forma de quando o traço começou. O que estava embaixo do círculo
+   * sobe junto, por mais que o bico cresça, e nada fora dele se mexe, nem com a caneta tremendo.
    * hardness: 0 sobe em morro suave; 1 sobe quase reto, com o topo largo.
    */
-  #column(start, center, axis, radius, hardness, weights, nodes) {
-    const { index, positions: p, normals: n, mark, faceStart, vertexFaces } = this
+  #liftArea({ center, radius, symmetry, hardness = 0.5, ray }) {
+    const rest = (this.stroke.rest ??= this.#restShape())
+    const flip = (v) => new Vector3(-v.x, v.y, v.z)
+    const make = (touch, weights) => {
+      const vertices = this.#flood(touch, radius, hardness, weights)
+      const plane = { center: touch.point, normal: new Vector3(), middle: new Vector3() }
+      const n = rest.normals, p = this.positions, q = rest.positions
+      const risen = new Vector3()
+      let total = 0
+      for (const v of vertices) {
+        plane.normal.x += n[v * 3] * weights[v]
+        plane.normal.y += n[v * 3 + 1] * weights[v]
+        plane.normal.z += n[v * 3 + 2] * weights[v]
+        plane.middle.x += p[v * 3] * weights[v]
+        plane.middle.y += p[v * 3 + 1] * weights[v]
+        plane.middle.z += p[v * 3 + 2] * weights[v]
+        risen.x += (p[v * 3] - q[v * 3]) * weights[v]
+        risen.y += (p[v * 3 + 1] - q[v * 3 + 1]) * weights[v]
+        risen.z += (p[v * 3 + 2] - q[v * 3 + 2]) * weights[v]
+        total += weights[v]
+      }
+      plane.normal.normalize()
+      if (total) plane.middle.divideScalar(total)
+      // Um traço só sobe até um limite, que cresce com a força; chegando perto, vai parando.
+      const top = radius * (0.15 + 4.6 * hardness ** 1.5)
+      plane.left = Math.min(1, Math.max(0, 2 - (2 * risen.dot(plane.normal)) / (total || 1) / top))
+      return { vertices, plane }
+    }
+    let touch = this.#restPoint(center)
+    // O bico cresce inclinado e a caneta escorrega pela lateral dele: por isso vale o que estava
+    // embaixo dela no começo. Só se isso ficou longe (seguindo a ponta) vale o que ela toca agora.
+    const under = ray && rest.bvh.raycastFirst(ray)
+    if (under) {
+      const first = this.#cornerOf(under.faceIndex, under.point, rest.positions)
+      const from = rest.around ?? first.point
+      const away = first.point.distanceTo(from)
+      if (away < radius * 1.5 || away <= touch.point.distanceTo(from)) touch = first
+    }
+    rest.around ??= touch.point.clone()
+    rest.around.lerp(touch.point, 0.2)
+    const a = make(touch, this.weightA)
+    let b = { vertices: [], plane: a.plane }
+    if (symmetry) {
+      const across = flip(touch.point)
+      const { faceIndex, point } = rest.bvh.closestPointToPoint(across)
+      const other = this.#cornerOf(faceIndex, point, rest.positions)
+      // Forma igual dos dois lados: espelha certinho, sem depender do triângulo encontrado.
+      if (point.distanceTo(across) < radius * 0.02) {
+        other.point = across
+        other.normal = flip(touch.normal)
+      }
+      b = make(other, this.weightB)
+    }
+    const all = a.vertices.slice()
+    for (const v of b.vertices) if (this.weightA[v] === 0) all.push(v)
+    return { all, nodes: this.#nodesAround(all), a: a.plane, b: b.plane }
+  }
+
+  /** Cópia da forma no começo do traço, com a própria BVH pra saber o que estava embaixo da caneta. */
+  #restShape() {
+    this.flush()
+    const positions = this.positions.slice()
+    const shape = new BufferGeometry()
+    shape.setAttribute('position', new BufferAttribute(positions, 3))
+    shape.setIndex(this.geometry.index)
+    const bvh = MeshBVH.deserialize(MeshBVH.serialize(this.bvh), shape, { setIndex: false })
+    return { positions, normals: this.normals.slice(), bvh, around: null }
+  }
+
+  /** Onde estava, no começo do traço, o ponto da superfície que a caneta toca agora. */
+  #restPoint(at) {
+    const { faceIndex, point } = this.bvh.closestPointToPoint(at)
+    return this.#cornerOf(faceIndex, point, this.positions)
+  }
+
+  /** Leva um ponto de um triângulo pra forma do começo do traço. from: posições de onde o ponto veio. */
+  #cornerOf(face, at, from) {
+    const { rest } = this.stroke
+    const corners = [0, 1, 2].map((k) => this.index[face * 3 + k])
+    const share = Triangle.getBarycoord(at, ...corners.map((v) => new Vector3().fromArray(from, v * 3)), new Vector3())?.toArray() ?? [1, 0, 0]
+    const blend = (list) => corners.reduce((sum, v, k) => sum.addScaledVector(new Vector3().fromArray(list, v * 3), share[k]), new Vector3())
+    return { start: corners[share.indexOf(Math.max(...share))], point: blend(rest.positions), normal: blend(rest.normals).normalize() }
+  }
+
+  /** Segue a superfície a partir do toque, até a borda do círculo. */
+  #flood({ start, point, normal }, radius, hardness, weights) {
+    const { index, mark, faceStart, vertexFaces, stroke: { rest: { positions: p, normals: n } } } = this
     const id = ++this.markId
     const found = []
-    const flat = hardness * 0.7, power = 3 - hardness
-    let low = 0, high = 0
+    const flat = hardness * 0.6, power = 3 - hardness
     const visit = (v) => {
       if (mark[v] === id) return
       mark[v] = id
       const o = v * 3
-      const dx = p[o] - center.x, dy = p[o + 1] - center.y, dz = p[o + 2] - center.z
-      const along = dx * axis.x + dy * axis.y + dz * axis.z
-      const d = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - along * along)) / radius
+      const d = Math.hypot(p[o] - point.x, p[o + 1] - point.y, p[o + 2] - point.z) / radius
       if (d >= 1) return
-      const facing = Math.min(1, (n[o] * axis.x + n[o + 1] * axis.y + n[o + 2] * axis.z) * 2 + 1)
+      const facing = Math.min(1, (n[o] * normal.x + n[o + 1] * normal.y + n[o + 2] * normal.z) * 2 + 1)
       if (facing <= 0) return // lado de trás
       const x = Math.max(0, d - flat) / (1 - flat)
       weights[v] = Math.pow(1 - x * x, power) * facing
-      low = Math.min(low, along)
-      high = Math.max(high, along)
       found.push(v)
     }
     visit(start)
     for (let i = 0; i < found.length; i++)
       for (let f = faceStart[found[i]]; f < faceStart[found[i] + 1]; f++)
         for (let k = 0; k < 3; k++) visit(index[vertexFaces[f] * 3 + k])
-
-    const middle = new Vector3()
-    this.bvh.shapecast({
-      intersectsBounds: (box, isLeaf, score, depth, node) => {
-        const half = box.min.distanceTo(box.max) / 2
-        box.getCenter(middle).sub(center)
-        const along = middle.dot(axis)
-        const away = Math.sqrt(Math.max(0, middle.lengthSq() - along * along))
-        if (away > radius + half || along < low - half || along > high + half) return NOT_INTERSECTED
-        nodes.add(node)
-        return INTERSECTED
-      },
-      intersectsRange: () => false,
-    })
     return found
   }
 
-  /** O vértice mais perto do centro do pincel. */
-  #nearest(vertices, { x, y, z }) {
-    const p = this.positions
-    let best = -1, least = Infinity
-    for (const v of vertices) {
-      const d = (p[v * 3] - x) ** 2 + (p[v * 3 + 1] - y) ** 2 + (p[v * 3 + 2] - z) ** 2
-      if (d < least) {
-        least = d
-        best = v
-      }
-    }
-    return best
+  /** Partes da BVH que precisam ser atualizadas quando estes vértices andam. */
+  #nodesAround(vertices) {
+    const nodes = new Set(), area = new Box3(), point = new Vector3()
+    for (const v of vertices) area.expandByPoint(point.fromArray(this.positions, v * 3))
+    if (vertices.length)
+      this.bvh.shapecast({
+        intersectsBounds: (box, isLeaf, score, depth, node) => {
+          if (!area.intersectsBox(box)) return NOT_INTERSECTED
+          nodes.add(node)
+          return INTERSECTED
+        },
+        intersectsRange: () => false,
+      })
+    return nodes
   }
 
-  /**
-   * Insistindo no mesmo lugar, mantém a direção de subida: se ela tremer a cada toque, a base do
-   * bico enche de gominhos. Quando a caneta anda, a direção acompanha a superfície.
-   */
-  #steady(axis, center, radius, side) {
-    const held = this.stroke.axes[side]
-    if (!held) {
-      this.stroke.axes[side] = { axis: axis.clone(), around: center.clone() }
-      return
-    }
-    const away = center.clone().sub(held.around).projectOnPlane(held.axis).length() / radius
-    axis.lerp(held.axis, 0.9 - 0.7 * Math.min(1, away)).normalize()
-    held.axis.copy(axis)
-    held.around.lerp(center, 0.15)
-  }
-
-  /**
-   * Reúne os dois lados do pincel (o segundo só existe com simetria).
-   * column: pega a coluna inteira embaixo do círculo, em vez de só o que está perto do centro.
-   */
-  #area({ center, normal, radius, symmetry, hardness = 0.5 }, wholeShape, column) {
+  /** Reúne os dois lados do pincel (o segundo só existe com simetria). */
+  #area({ center, normal, radius, symmetry }, wholeShape) {
     const nodes = new Set()
     const flip = (v) => new Vector3(-v.x, v.y, v.z)
     const make = (c, n, weights) => {
-      let vertices = this.#gather(c, radius, weights, nodes, wholeShape ? null : n)
+      const vertices = this.#gather(c, radius, weights, nodes, wholeShape ? null : n)
       const plane = { center: c, normal: new Vector3(), middle: new Vector3() }
       let total = 0
       for (const v of vertices) {
@@ -503,19 +579,13 @@ export class SculptMesh {
       }
       plane.normal.normalize()
       if (total) plane.middle.divideScalar(total)
-      if (column && vertices.length) {
-        const start = this.#nearest(vertices, c)
-        this.#steady(plane.normal, c, radius, weights === this.weightA ? 0 : 1)
-        for (const v of vertices) weights[v] = 0
-        vertices = this.#column(start, c, plane.normal, radius, hardness, weights, nodes)
-      }
       return { vertices, plane }
     }
     const a = make(center, normal, this.weightA)
     const b = symmetry ? make(flip(center), flip(normal), this.weightB) : { vertices: [], plane: a.plane }
     const all = a.vertices.slice()
     for (const v of b.vertices) if (this.weightA[v] === 0) all.push(v)
-    return { all, nodes, a: a.plane, b: b.plane }
+    return { all, nodes, a: a.plane, b: b.plane, sides: [a.vertices, b.vertices] }
   }
 
   #release(vertices) {
@@ -526,7 +596,7 @@ export class SculptMesh {
   }
 
   beginStroke() {
-    this.stroke = { kind: null, vertices: [], before: [], grab: null, axes: [] }
+    this.stroke = { kind: null, vertices: [], before: [], grab: null, rest: null }
     this.strokeId++
   }
 
@@ -547,20 +617,23 @@ export class SculptMesh {
 
   /**
    * Um toque do pincel.
-   * at: { center, normal, radius, symmetry, hardness (só no Puxar) }; strength: 0 a 1 (pode passar um pouco).
+   * at: { center, normal, radius, symmetry, hardness (força escolhida, 0 a 1) e ray (caneta) }; strength: 0 a 1 (pode passar um pouco).
    */
   dab(brush, at, strength) {
     if (!this.stroke || strength <= 0) return
     if (COAT_BRUSHES.includes(brush)) this.#ensureFur()
-    const area = this.#area(at, brush === 'smooth', brush === 'pull')
+    const area = LIFTS.includes(brush) ? this.#liftArea(at) : this.#area(at, brush === 'smooth')
     const { all, nodes } = area
     if (!all.length) return
     if (brush === 'mask' || brush === 'unmask') this.#paintMask(all, brush === 'mask' ? strength : -strength)
     else if (COAT_BRUSHES.includes(brush)) this.#paintCoat(brush, all, strength, at)
     else {
       for (const v of all) this.#record('move', v)
-      if (brush === 'smooth') this.#smooth(all, at.radius, Math.min(1, strength))
-      else this.#displace(brush, area, at.radius, strength)
+      if (brush === 'smooth') {
+        this.#level(area, at, strength)
+        this.#smooth(all, at.radius, Math.min(1, strength))
+      }
+      else this.#displace(brush, area, at.radius, strength, at.hardness)
       // Assenta a malha a cada toque, pra ela não amassar nem dobrar.
       if (brush === 'push') this.#smooth(all, at.radius, Math.min(1, strength))
       else if (SPREADS.includes(brush)) this.#smooth(all, at.radius, Math.min(1, strength), SLIDE)
@@ -616,11 +689,92 @@ export class SculptMesh {
     }
   }
 
-  #displace(brush, { all, a, b }, radius, strength) {
+  /**
+   * Alisa na escala do pincel: leva cada ponto pra média da região em volta dele.
+   * A média entre vizinhos (#smooth) só tira marcas do tamanho dos triângulos; esta tira o relevo.
+   */
+  #level({ sides }, { center, normal, radius }, strength) {
+    const { positions: p, normals: n, mask } = this
+    const CELLS = 14, cell = radius / 5, reach2 = (radius * 0.3) ** 2
+    const power = Math.min(0.9, strength * strength * 0.35)
+    const moves = sides.map((vertices, side) => {
+      const move = new Float32Array(vertices.length * 3)
+      const weights = side ? this.weightB : this.weightA
+      const mirror = side ? -1 : 1 // do outro lado tudo em X ao contrário, pra ficar igualzinho
+      // Junta os pontos em quadradinhos. Frente e verso de uma orelha fina ficam separados.
+      const cells = new Float64Array(CELLS ** 3 * 2 * 7) // posição, normal e quantos são
+      const home = new Int32Array(vertices.length)
+      vertices.forEach((v, i) => {
+        const o = v * 3
+        const x = Math.floor((p[o] * mirror - center.x) / cell) + 7
+        const y = Math.floor((p[o + 1] - center.y) / cell) + 7
+        const z = Math.floor((p[o + 2] - center.z) / cell) + 7
+        const back = n[o] * mirror * normal.x + n[o + 1] * normal.y + n[o + 2] * normal.z < 0 ? 1 : 0
+        const at = (home[i] = (((x * CELLS + y) * CELLS + z) * 2 + back) * 7)
+        for (let k = 0; k < 3; k++) {
+          cells[at + k] += p[o + k]
+          cells[at + 3 + k] += n[o + k]
+        }
+        cells[at + 6]++
+      })
+      const used = [...new Set(home)]
+      for (const at of used) for (let k = 0; k < 6; k++) cells[at + k] /= cells[at + 6]
+      // Vizinhos de cada quadradinho em uso.
+      const around = new Map(used.map((at) => {
+        const list = []
+        for (let x = -1; x <= 1; x++)
+          for (let y = -1; y <= 1; y++)
+            for (let z = -1; z <= 1; z++) {
+              const near = at + ((x * CELLS + y) * CELLS + z) * 14
+              if (cells[near + 6]) list.push(near)
+            }
+        return [at, list]
+      }))
+      for (let i = 0; i < vertices.length; i++) {
+        const v = vertices[i], o = v * 3
+        const px = p[o], py = p[o + 1], pz = p[o + 2]
+        let tx = 0, ty = 0, tz = 0, nx = 0, ny = 0, nz = 0, total = 0
+        for (const at of around.get(home[i])) {
+          const dx = cells[at] - px, dy = cells[at + 1] - py, dz = cells[at + 2] - pz
+          const d = (dx * dx + dy * dy + dz * dz) / reach2
+          if (d >= 1) continue
+          const w = (1 - d) * (1 - d) * cells[at + 6]
+          tx += dx * w
+          ty += dy * w
+          tz += dz * w
+          nx += cells[at + 3] * w
+          ny += cells[at + 4] * w
+          nz += cells[at + 5] * w
+          total += w
+        }
+        const size2 = nx * nx + ny * ny + nz * nz
+        if (!total || size2 < 1e-12) continue
+        // Só sobe ou desce: os pontos não escorregam pro centro do pincel.
+        const lift = ((tx * nx + ty * ny + tz * nz) / total / size2) * weights[v] * power * (1 - mask[v])
+        move[i * 3] = nx * lift
+        move[i * 3 + 1] = ny * lift
+        move[i * 3 + 2] = nz * lift
+      }
+      return move
+    })
+    sides.forEach((vertices, side) => {
+      const move = moves[side]
+      vertices.forEach((v, i) => {
+        // No meio, onde os dois lados se cruzam, vale a média.
+        const k = this.weightA[v] && this.weightB[v] ? 0.5 : 1
+        for (let c = 0; c < 3; c++) p[v * 3 + c] += move[i * 3 + c] * k
+      })
+    })
+  }
+
+  #displace(brush, { all, a, b }, radius, strength, hardness = 0.5) {
     const { positions: p, normals: n, weightA, weightB, mask } = this
     const step = radius * 0.12 * strength
     const soft = Math.min(1, strength * 0.5)
     const room = brush === 'push' ? Math.min(...[...new Set([a, b])].map((plane) => this.#room(plane, radius))) : 0
+    // Um traço do Empurrar só desce até um limite, que cresce com a força, como no Puxar.
+    const rest = brush === 'push' && (this.stroke.rest ??= this.#restShape()).positions
+    const deepest = radius * (0.15 + 2.2 * hardness ** 1.5)
     const out = [0, 0, 0]
     const height = (o, plane) =>
       (p[o] - plane.middle.x) * plane.normal.x +
@@ -633,12 +787,16 @@ export class SculptMesh {
       out[2] += plane.normal.z * amount
     }
     const add = {
-      pull: (o, w, plane) => along(plane, step * w),
+      pull: (o, w, plane) => along(plane, step * w * plane.left),
       // Só rebaixa o que está acima de um plano logo abaixo da superfície (como no Nomad):
       // a ponta desce primeiro e o fundo fica parado, então a forma não vira do avesso.
       push: (o, w, plane) => {
-        const extra = height(o, plane) + radius * 0.1
-        if (extra > 0) along(plane, -Math.min(extra * Math.min(1, strength), radius * 0.07, room) * w)
+        const extra = height(o, plane) + radius * 0.17 * strength
+        if (extra <= 0) return
+        const { x, y, z } = plane.normal
+        const sunk = (rest[o] - p[o]) * x + (rest[o + 1] - p[o + 1]) * y + (rest[o + 2] - p[o + 2]) * z
+        const left = Math.min(1, Math.max(0, 2 - (2 * sunk) / deepest))
+        along(plane, -Math.min(extra * Math.min(1, strength), radius * 0.115 * strength, room) * w * left)
       },
       inflate: (o, w) => {
         for (let k = 0; k < 3; k++) out[k] += n[o + k] * step * 0.8 * w
@@ -736,12 +894,62 @@ export class SculptMesh {
     this.bvh.refit(nodes)
   }
 
+  /** Desfaz dobras: alisa só os pontos onde dois triângulos vizinhos ficaram virados um contra o outro. */
+  #unfold(vertices) {
+    const { positions: p, index, faceStart, vertexFaces, mask } = this
+    const normal = (f) => {
+      const a = index[f * 3] * 3, b = index[f * 3 + 1] * 3, c = index[f * 3 + 2] * 3
+      const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2]
+      const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2]
+      const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx
+      const l = Math.hypot(x, y, z) || 1
+      return [x / l, y / l, z / l]
+    }
+    const folded = (v) => {
+      const around = []
+      for (let f = faceStart[v]; f < faceStart[v + 1]; f++) around.push(normal(vertexFaces[f]))
+      return around.some((a, i) => around.some((b, k) => k > i && a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < -0.1))
+    }
+    const ring = (list) => {
+      const out = new Set(list)
+      for (const v of list) for (let f = faceStart[v]; f < faceStart[v + 1]; f++) for (let k = 0; k < 3; k++) out.add(index[vertexFaces[f] * 3 + k])
+      return [...out].filter((v) => this.strokeMark[v] === this.strokeId && !mask[v]) // só o que o traço já mexeu
+    }
+    let bad = vertices.filter(folded)
+    if (!bad.length) return
+    const touched = new Set()
+    for (let pass = 0; pass < 12 && bad.length; pass++) {
+      const area = ring(ring(bad))
+      const next = area.map((v) => {
+        let x = 0, y = 0, z = 0
+        for (let f = faceStart[v]; f < faceStart[v + 1]; f++)
+          for (let k = 0; k < 3; k++) {
+            const w = index[vertexFaces[f] * 3 + k]
+            if (w === v) continue
+            x += p[w * 3]
+            y += p[w * 3 + 1]
+            z += p[w * 3 + 2]
+          }
+        const total = (faceStart[v + 1] - faceStart[v]) * 2
+        return [x / total, y / total, z / total]
+      })
+      area.forEach((v, i) => {
+        p.set(next[i], v * 3)
+        touched.add(v)
+      })
+      bad = area.filter(folded)
+    }
+    for (const v of touched) this.#touch(v)
+    this.bvh.refit(this.#nodesAround([...touched]))
+  }
+
   /** Termina o traço. Devolve se algo mudou e se a malha esticou demais ali. */
   endStroke() {
     const s = this.stroke
     this.stroke = null
     if (!s || !s.vertices.length) return { changed: false, stretched: false }
     if (s.grab) this.#settle(s.grab)
+    if (s.kind === 'move') this.#unfold(s.vertices)
     const layer = s.kind === 'move' ? this.activeLayer : null
     const entry = { kind: s.kind, vertices: Uint32Array.from(s.vertices), values: Float32Array.from(s.before), layer }
     if (layer) this.#store(layer, entry.vertices, entry.values)
@@ -752,7 +960,7 @@ export class SculptMesh {
   /** Esticou se uma boa parte dos triângulos do traço ficou comprida demais. */
   #stretched(vertices) {
     const { index, faceStart, vertexFaces } = this
-    const limit = this.averageEdge * 2.6
+    const limit = this.grain * 2.6
     let long = 0, total = 0
     for (const v of vertices)
       for (let f = faceStart[v]; f < faceStart[v + 1]; f++) {
@@ -761,6 +969,138 @@ export class SculptMesh {
         total += 3
       }
     return long > total * 0.06
+  }
+
+  /**
+   * Cria pontos novos onde o último traço esticou a malha. A forma, a máscara, a pintura e as
+   * camadas continuam iguais, e tudo se desfaz junto com o traço. Devolve false se não deu.
+   */
+  refine() {
+    const entry = this.undoStack.at(-1)
+    if (this.stroke || entry?.kind !== 'move') return false
+    this.flush() // as normais dão a curva dos pontos novos
+    const { fur, activeLayer, index } = this
+    const limit = this.grain * 2.2
+    const positions = new Growing(this.positions), normals = new Growing(this.normals), mask = new Growing(this.mask)
+    const layers = this.layers.map((l) => new Growing(l.data))
+    const coat = fur && new Growing(fur)
+    const length = (a, b) => {
+      const p = positions.data
+      return Math.hypot(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2])
+    }
+
+    const split = (a, b) => {
+      const v = positions.length / 3
+      const p = positions.data, n = normals.data
+      const at = [0, 1, 2]
+      const na = at.map((k) => n[a * 3 + k]), nb = at.map((k) => n[b * 3 + k])
+      let wa = 0, wb = 0, same = 0
+      for (const k of at) {
+        const d = p[b * 3 + k] - p[a * 3 + k]
+        wa += d * na[k]
+        wb -= d * nb[k]
+        same += na[k] * nb[k]
+      }
+      // Segue a curva da superfície; numa quina, fica no meio reto.
+      const curved = same > 0.3 ? 1 / 8 : 0
+      const bend = at.map((k) => -(wa * na[k] + wb * nb[k]) * curved)
+      const size = Math.hypot(...at.map((k) => na[k] + nb[k])) || 1
+      positions.push(...at.map((k) => (p[a * 3 + k] + p[b * 3 + k]) / 2 + bend[k]))
+      normals.push(...at.map((k) => (na[k] + nb[k]) / size))
+      layers.forEach((layer, i) => {
+        const l = layer.data, k1 = i === this.active ? 1 / amount(activeLayer) : 0
+        layer.push(...at.map((k) => (l[a * 3 + k] + l[b * 3 + k]) / 2 + bend[k] * k1))
+      })
+      mask.push((mask.data[a] + mask.data[b]) / 2)
+      if (coat) for (let k = 0; k < FUR; k++) coat.push((coat.data[a * FUR + k] + coat.data[b * FUR + k]) / 2)
+      return v
+    }
+
+    // Só os triângulos do traço entram na conta; os outros são copiados como estão.
+    const near = new Uint8Array(this.count)
+    for (const v of entry.vertices) near[v] = 1
+    let hot = []
+    const triangles = new Growing(new Uint32Array(0), index.length + 60000)
+    for (let i = 0; i < index.length; i += 3) {
+      const a = index[i], b = index[i + 1], c = index[i + 2]
+      if (near[a] || near[b] || near[c]) hot.push(a, b, c)
+      else {
+        const { data, length: o } = triangles
+        data[o] = a
+        data[o + 1] = b
+        data[o + 2] = c
+        triangles.length += 3
+      }
+    }
+    // Aresta da borda da região é dividida com um triângulo de fora: essa não pode ser cortada.
+    const fixed = (v) => v < this.count && !near[v]
+    for (let pass = 0; pass < 5 && positions.length / 3 < MAX_VERTICES; pass++) {
+      const middles = new Map()
+      const total = positions.length / 3
+      const middle = (a, b) => {
+        if (fixed(a) || fixed(b) || length(a, b) <= limit) return -1
+        const key = a < b ? a * total + b : b * total + a
+        let v = middles.get(key)
+        // Sempre na mesma ordem, pra os dois triângulos da aresta concordarem.
+        if (v === undefined) middles.set(key, (v = a < b ? split(a, b) : split(b, a)))
+        return v
+      }
+      const next = []
+      for (let i = 0; i < hot.length; i += 3) {
+        let a = hot[i], b = hot[i + 1], c = hot[i + 2]
+        let ab = middle(a, b), bc = middle(b, c), ca = middle(c, a)
+        const cuts = (ab >= 0) + (bc >= 0) + (ca >= 0)
+        if (!cuts) next.push(a, b, c)
+        else if (cuts === 3) next.push(a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca)
+        else {
+          // Gira até o caso conhecido: um corte em ab, ou dois em ab e bc.
+          while (cuts === 1 ? ab < 0 : ca >= 0) [a, b, c, ab, bc, ca] = [b, c, a, bc, ca, ab]
+          if (cuts === 1) next.push(a, ab, c, ab, b, c)
+          else {
+            next.push(ab, b, bc)
+            if (length(a, bc) < length(ab, c)) next.push(a, ab, bc, a, bc, c)
+            else next.push(a, ab, c, ab, bc, c)
+          }
+        }
+      }
+      if (!middles.size) break
+      hot = next
+    }
+    if (positions.length === this.positions.length) return false
+    for (let i = 0; i < hot.length; i += 3) triangles.push(hot[i], hot[i + 1], hot[i + 2])
+
+    const before = this.data
+    before.positions = this.positions.slice()
+    before.layers = this.layers.slice()
+    const { vertices, values, layer } = entry
+    vertices.forEach((v, i) => { for (let k = 0; k < 3; k++) before.positions[v * 3 + k] = values[i * 3 + k] })
+    if (layer) {
+      // A camada também volta pro que era antes do traço.
+      const data = layer.data.slice(), k = 1 / amount(layer)
+      vertices.forEach((v, i) => { for (let c = 0; c < 3; c++) data[v * 3 + c] -= (this.positions[v * 3 + c] - values[i * 3 + c]) * k })
+      before.layers = this.layers.map((l) => (l === layer ? { ...l, data } : l))
+    }
+    this.undoStack[this.undoStack.length - 1] = { kind: 'mesh', mesh: before }
+    this.#loadMesh({
+      ...before,
+      positions: positions.done,
+      index: triangles.done,
+      mask: mask.done,
+      fur: coat?.done ?? null,
+      layers: this.layers.map((l, i) => ({ ...l, data: layers[i].done })),
+    })
+    this.#trimHistory()
+    return true
+  }
+
+  /** Malhas inteiras ocupam memória: guarda só as mais novas. */
+  #trimHistory() {
+    let bytes = 0
+    for (let i = this.undoStack.length - 1; i >= 0; i--) {
+      const { mesh } = this.undoStack[i]
+      if (mesh) bytes += [mesh.positions, mesh.index, mesh.mask, mesh.fur, ...mesh.layers.map((l) => l.data)].reduce((sum, list) => sum + (list?.byteLength ?? 0), 0)
+      if (bytes > MAX_UNDO_BYTES && i < this.undoStack.length - 1) return void this.undoStack.splice(0, i + 1)
+    }
   }
 
   /** Guarda na camada o quanto estes vértices andaram desde "before". */

@@ -13,6 +13,7 @@ test('salvar e abrir devolve as mesmas peças', async () => {
   const { mesh } = pieces[1]
   mesh.layers = [{ name: 'Pelo', weight: 0.5, visible: false, data: mesh.positions.map((x) => x / 10) }]
   mesh.active = 0
+  mesh.grain = 0.02
   const project = { pieces, color: '#e9e5df', fur: { length: 45, volume: 55, curl: 15, visible: true } }
   assert.deepEqual(await unpackProject(await packProject(project)), project)
 })
